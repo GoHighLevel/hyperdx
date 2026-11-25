@@ -22,6 +22,7 @@ import {
   isLogSource,
   isTraceSource,
   MetadataMaterializedViews,
+  QuerySettings,
 } from '@hyperdx/common-utils/dist/types';
 import {
   keepPreviousData,
@@ -232,6 +233,7 @@ export function useMultipleAllFields(
   options?: Partial<UseQueryOptions<Field[]>> & {
     dateRange?: [Date, Date];
     timestampValueExpression?: string;
+    querySettings?: QuerySettings;
     // Return only fields present in EVERY table connection instead of the
     // union. Use for a shared expression (e.g. a chart-level Group By over
     // multiple series) that must be valid against all of them — the union
@@ -241,13 +243,31 @@ export function useMultipleAllFields(
 ) {
   const metadata = useMetadataWithSettings();
   const { data: me, isFetched } = api.useMe();
+  const { data: sources, isLoading: isLoadingSources } = useSources();
   const {
     dateRange,
     timestampValueExpression,
     intersect,
+    querySettings,
     enabled: enabledOption = true,
     ...queryOptions
   } = options ?? {};
+  const querySettingsForTables = tableConnections.map(tc => {
+    if (querySettings !== undefined) return querySettings;
+    const matches =
+      sources?.filter(
+        source =>
+          source.connection === tc.connectionId &&
+          source.from?.databaseName === tc.databaseName &&
+          source.from?.tableName === tc.tableName,
+      ) ?? [];
+    // A physical table may back sources with different budgets. Do not pick one arbitrarily.
+    return new Set(
+      matches.map(source => objectHash(source.querySettings ?? [])),
+    ).size === 1
+      ? matches[0].querySettings
+      : undefined;
+  });
   return useQuery<Field[]>({
     queryKey: [
       'useMetadata.useMultipleAllFields',
@@ -255,7 +275,9 @@ export function useMultipleAllFields(
       dateRange ? [dateRange[0].getTime(), dateRange[1].getTime()] : undefined,
       timestampValueExpression,
       intersect ?? false,
+      querySettingsForTables,
     ],
+    // Metadata cache owns these bounded scans; cancelling one observer must not abort another consumer.
     queryFn: async () => {
       const team = me?.team;
       if (team?.fieldMetadataDisabled) {
@@ -263,8 +285,13 @@ export function useMultipleAllFields(
       }
 
       const promiseResults = await Promise.allSettled(
-        tableConnections.map(tc =>
-          metadata.getAllFields({ ...tc, dateRange, timestampValueExpression }),
+        tableConnections.map((tc, index) =>
+          metadata.getAllFields({
+            ...tc,
+            dateRange,
+            timestampValueExpression,
+            querySettings: querySettingsForTables[index],
+          }),
         ),
       );
 
@@ -279,6 +306,18 @@ export function useMultipleAllFields(
         return result.value;
       });
 
+      if (
+        promiseResults.length > 0 &&
+        promiseResults.every(result => result.status === 'rejected')
+      ) {
+        const first = promiseResults[0];
+        if (first.status === 'rejected') {
+          throw first.reason instanceof Error
+            ? first.reason
+            : new Error('Field discovery failed');
+        }
+      }
+
       // skip set logic if not needed
       if (fields2d.length === 1) return fields2d[0];
 
@@ -286,9 +325,12 @@ export function useMultipleAllFields(
         ? intersect2dArray<Field>(fields2d)
         : deduplicate2dArray<Field>(fields2d);
     },
+    staleTime: 1000 * 60 * 5,
+    retry: false,
     ...queryOptions,
     enabled:
       enabledOption &&
+      !isLoadingSources &&
       tableConnections.length > 0 &&
       tableConnections.every(
         tc => !!tc.databaseName && !!tc.tableName && !!tc.connectionId,
@@ -302,6 +344,7 @@ export function useAllFields(
   options?: Partial<UseQueryOptions<Field[]>> & {
     dateRange?: [Date, Date];
     timestampValueExpression?: string;
+    querySettings?: QuerySettings;
   },
 ) {
   return useMultipleAllFields(

@@ -2443,6 +2443,189 @@ describe('Metadata', () => {
       });
     });
 
+    it.each(['key', 'kv'] as const)(
+      'does not turn a %s index failure into cached empty fields',
+      async kind => {
+        const md = buildMetadata();
+        jest.spyOn(md, 'getServerVersion').mockResolvedValue([26, 6, 0, 0]);
+        jest.spyOn(md, 'getMapColumnTextIndexes').mockResolvedValue(
+          new Map([
+            [
+              'labels',
+              kind === 'key'
+                ? { key: { indexName: 'idx_labels', mapColumn: 'labels' } }
+                : {
+                    kv: {
+                      indexName: 'idx_labels',
+                      mapColumn: 'labels',
+                      columnName: 'labels_items',
+                      separator: '=',
+                      useHasAny: true,
+                    },
+                  },
+            ],
+          ]),
+        );
+        const failure = new Error('memory limit exceeded');
+        jest
+          .mocked(mockClickhouseClient.query)
+          .mockRejectedValueOnce(failure)
+          .mockResolvedValue({
+            json: async () => ({ data: [{ key: 'namespace' }] }),
+          } as Awaited<ReturnType<ClickhouseClient['query']>>);
+        const args = {
+          databaseName: 'otel',
+          tableName: 'logs',
+          column: 'labels',
+          connectionId: 'conn-1',
+        };
+        await expect(md.getMapKeys(args)).rejects.toBe(failure);
+        await expect(md.getMapKeys(args)).resolves.toEqual(['namespace']);
+        expect(mockClickhouseClient.query).toHaveBeenCalledTimes(2);
+      },
+    );
+
+    it('uses source memory per request and bounds fallback discovery without changing shared settings', async () => {
+      const md = buildMetadata();
+      jest.spyOn(md, 'getColumn').mockResolvedValue(lowCardinalityMapColumn);
+      jest.mocked(mockClickhouseClient.query).mockResolvedValue({
+        json: async () => ({ data: [{ key: 'namespace' }] }),
+      } as Awaited<ReturnType<ClickhouseClient['query']>>);
+      const args = {
+        databaseName: 'otel',
+        tableName: 'logs',
+        column: 'labels',
+        connectionId: 'conn-1',
+      };
+      await expect(
+        md.getMapKeys({
+          ...args,
+          querySettings: [
+            { setting: 'max_memory_usage', value: '8589934592' },
+            { setting: 'max_threads', value: '40' },
+            { setting: 'max_block_size', value: '65536' },
+            { setting: 'max_bytes_to_read', value: '1099511627776' },
+          ],
+        }),
+      ).resolves.toEqual(['namespace']);
+      expect(mockClickhouseClient.query).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          clickhouse_settings: expect.objectContaining({
+            max_memory_usage: '8589934592',
+            max_threads: 2,
+            max_block_size: '1024',
+            max_execution_time: 5,
+            max_rows_to_read: '0',
+            max_bytes_to_read: '268435456',
+            timeout_overflow_mode: 'throw',
+            read_overflow_mode: 'throw',
+          }),
+        }),
+      );
+      expect(
+        Object.values(
+          jest.mocked(mockClickhouseClient.query).mock.calls.at(-1)![0]
+            .query_params!,
+        ),
+      ).toContain(50000);
+      expect(md.getClickHouseSettings()).toEqual({});
+      await md.getMapKeys({
+        ...args,
+        querySettings: [{ setting: 'max_memory_usage', value: '4294967296' }],
+      });
+      expect(mockClickhouseClient.query).toHaveBeenCalledTimes(2);
+      expect(mockClickhouseClient.query).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          clickhouse_settings: expect.objectContaining({
+            max_memory_usage: '4294967296',
+          }),
+        }),
+      );
+    });
+
+    it('uses the metadata row preference as a sample limit rather than an early read-estimate guard', async () => {
+      const md = buildMetadata();
+      md.setClickHouseSettings({ max_rows_to_read: '100' });
+      jest.spyOn(md, 'getColumn').mockResolvedValue(lowCardinalityMapColumn);
+      jest.mocked(mockClickhouseClient.query).mockResolvedValue({
+        json: async () => ({ data: [{ key: 'namespace' }] }),
+      } as Awaited<ReturnType<ClickhouseClient['query']>>);
+      const args = {
+        databaseName: 'otel',
+        tableName: 'logs',
+        column: 'labels',
+        connectionId: 'conn-1',
+      };
+      await md.getMapKeys(args);
+      expect(mockClickhouseClient.query).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          clickhouse_settings: expect.objectContaining({
+            max_rows_to_read: '0',
+          }),
+        }),
+      );
+      expect(
+        Object.values(
+          jest.mocked(mockClickhouseClient.query).mock.calls.at(-1)![0]
+            .query_params!,
+        ),
+      ).toContain(100);
+      md.setClickHouseSettings({ max_rows_to_read: '200' });
+      await md.getMapKeys(args);
+      expect(mockClickhouseClient.query).toHaveBeenCalledTimes(2);
+      expect(
+        Object.values(
+          jest.mocked(mockClickhouseClient.query).mock.calls.at(-1)![0]
+            .query_params!,
+        ),
+      ).toContain(200);
+    });
+
+    it('respects smaller source budgets and does not cache failed discovery as no fields', async () => {
+      const md = buildMetadata();
+      jest.spyOn(md, 'getColumn').mockResolvedValue(lowCardinalityMapColumn);
+      const failure = new Error('memory limit exceeded');
+      jest
+        .mocked(mockClickhouseClient.query)
+        .mockRejectedValueOnce(failure)
+        .mockResolvedValue({
+          json: async () => ({ data: [{ key: 'namespace' }] }),
+        } as Awaited<ReturnType<ClickhouseClient['query']>>);
+      const args = {
+        databaseName: 'otel',
+        tableName: 'logs',
+        column: 'labels',
+        connectionId: 'conn-1',
+        querySettings: [
+          { setting: 'max_threads', value: '1' },
+          { setting: 'max_block_size', value: '64' },
+          { setting: 'max_execution_time', value: '2' },
+          { setting: 'max_rows_to_read', value: '10000' },
+          { setting: 'max_bytes_to_read', value: '1048576' },
+          { setting: 'max_memory_usage', value: '536870912' },
+        ],
+      };
+      await expect(md.getMapKeys(args)).rejects.toBe(failure);
+      await expect(md.getMapKeys(args)).resolves.toEqual(['namespace']);
+      expect(mockClickhouseClient.query).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          clickhouse_settings: expect.objectContaining({
+            max_threads: 1,
+            max_block_size: '64',
+            max_execution_time: 2,
+            max_rows_to_read: '10000',
+            max_bytes_to_read: '1048576',
+            max_memory_usage: '536870912',
+          }),
+        }),
+      );
+      const params = jest
+        .mocked(mockClickhouseClient.query)
+        .mock.calls.at(-1)![0].query_params!;
+      expect(Object.values(params)).toContain(10000);
+      expect(mockClickhouseClient.query).toHaveBeenCalledTimes(2);
+    });
+
     it('emits a sampledKeys SQL with no time-filter or source-filter clause when neither is provided', async () => {
       const md = buildMetadata();
 
@@ -2665,6 +2848,44 @@ describe('Metadata', () => {
     afterEach(() => {
       jest.restoreAllMocks();
       (mockClickhouseClient.query as jest.Mock).mockReset();
+    });
+
+    it('does not cache a failed rollup as an empty field list', async () => {
+      const md = buildMetadata();
+      jest.spyOn(md, 'getMapColumnTextIndexes').mockResolvedValue(new Map());
+      const failure = new Error('memory limit exceeded');
+      jest
+        .mocked(mockClickhouseClient.query)
+        .mockRejectedValueOnce(failure)
+        .mockResolvedValue({
+          json: async () => ({ data: [{ Key: 'namespace' }] }),
+        } as Awaited<ReturnType<ClickhouseClient['query']>>);
+      await expect(md.getMapKeys(baseArgs)).rejects.toBe(failure);
+      await expect(md.getMapKeys(baseArgs)).resolves.toEqual(['namespace']);
+    });
+
+    it('falls back to sampled keys after a genuinely empty rollup', async () => {
+      const md = buildMetadata();
+      jest.spyOn(md, 'getMapColumnTextIndexes').mockResolvedValue(new Map());
+      jest.spyOn(md, 'getColumn').mockResolvedValue({
+        name: 'LogAttributes',
+        type: 'Map(LowCardinality(String), String)',
+        codec_expression: '',
+        comment: '',
+        default_expression: '',
+        default_type: '',
+        ttl_expression: '',
+      });
+      jest
+        .mocked(mockClickhouseClient.query)
+        .mockResolvedValueOnce({
+          json: async () => ({ data: [] }),
+        } as unknown as Awaited<ReturnType<ClickhouseClient['query']>>)
+        .mockResolvedValueOnce({
+          json: async () => ({ data: [{ key: 'namespace' }] }),
+        } as Awaited<ReturnType<ClickhouseClient['query']>>);
+      await expect(md.getMapKeys(baseArgs)).resolves.toEqual(['namespace']);
+      expect(mockClickhouseClient.query).toHaveBeenCalledTimes(2);
     });
 
     it('queries the key rollup table when metadataMVs is configured and no text index exists', async () => {
@@ -2958,6 +3179,62 @@ describe('Metadata', () => {
   describe('getAllFields', () => {
     beforeEach(() => {
       jest.clearAllMocks();
+    });
+
+    it('discovers map columns one at a time and forwards source settings', async () => {
+      const md = new Metadata(mockClickhouseClient, new MetadataCache());
+      jest.spyOn(md, 'getColumns').mockResolvedValue([
+        {
+          name: 'labels',
+          type: 'Map(String, String)',
+          codec_expression: '',
+          comment: '',
+          default_expression: '',
+          default_type: '',
+          ttl_expression: '',
+        },
+        {
+          name: 'json_payload',
+          type: 'Map(String, String)',
+          codec_expression: '',
+          comment: '',
+          default_expression: '',
+          default_type: '',
+          ttl_expression: '',
+        },
+      ]);
+      let resolveFirst!: (keys: string[]) => void;
+      const first = new Promise<string[]>(resolve => {
+        resolveFirst = resolve;
+      });
+      const getMapKeys = jest
+        .spyOn(md, 'getMapKeys')
+        .mockReturnValueOnce(first)
+        .mockResolvedValue(['status']);
+      const querySettings = [
+        { setting: 'max_memory_usage', value: '8589934592' },
+      ];
+      const pending = md.getAllFields({
+        databaseName: 'prod',
+        tableName: 'logs',
+        connectionId: 'conn',
+        querySettings,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(getMapKeys).toHaveBeenCalledTimes(1);
+      resolveFirst(['namespace']);
+      const fields = await pending;
+      expect(getMapKeys).toHaveBeenCalledTimes(2);
+      expect(getMapKeys).toHaveBeenLastCalledWith(
+        expect.objectContaining({ column: 'json_payload', querySettings }),
+      );
+      expect(fields.map(field => field.path)).toEqual([
+        ['labels'],
+        ['json_payload'],
+        ['labels', 'namespace'],
+        ['json_payload', 'status'],
+      ]);
     });
 
     it('threads dateRange and timestampValueExpression through to getMapKeys', async () => {

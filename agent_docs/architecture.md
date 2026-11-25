@@ -166,3 +166,24 @@ unknown indexes case-insensitive.
 For release validation, compare generated SQL and result equality, then measure
 read bytes and duration over identical fixed time windows for rare and common
 tokens. Index eligibility alone does not establish a latency improvement.
+
+
+### Dynamic field discovery budgets
+
+Map field suggestions use request-scoped source query settings, including the
+source memory limit. Discovery caps reader threads at two, blocks at 1024 rows,
+execution at five seconds, and read bytes at 256 MiB; smaller configured budgets
+are respected. Raw fallback samples at most 50,000 rows and scans map columns
+sequentially per table. This is a suggestion sample, not an exhaustive field
+inventory; rare keys can be absent while explicit queries remain valid.
+
+The team metadata row preference controls the SQL sample. Unless the source
+explicitly sets a hard `max_rows_to_read`, discovery keeps that setting at zero:
+ClickHouse can reject an estimated candidate range before SQL LIMIT runs.
+Physical rows read can exceed the sample due to block-level overread. Memory,
+byte, thread and time guards still apply. Settings and sample budgets are part
+of discovery cache keys and never mutate global metadata settings. Failed
+index/MV/raw scans are not cached as empty results, and an empty MV can fall
+back to the bounded sample. Total failures surface through the field UI;
+refresh failures retain existing cached fields. Cache-owned scans are bounded
+independently of observer cancellation so one editor cannot abort another.

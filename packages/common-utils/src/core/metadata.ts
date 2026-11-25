@@ -31,6 +31,7 @@ import type {
   BuilderChartConfig,
   BuilderChartConfigWithDateRange,
   MetadataMaterializedViews,
+  QuerySettings,
   TSource,
 } from '@/types';
 import { isLogSource, isTraceSource, SourceKind } from '@/types';
@@ -878,6 +879,39 @@ export class Metadata {
     }
   }
 
+  private getFieldDiscoverySettings(
+    querySettings: QuerySettings = [],
+  ): ClickHouseSettings {
+    const base = this.getClickHouseSettings();
+    const sourceSettings = Object.fromEntries(
+      querySettings.map(({ setting, value }) => [setting, value]),
+    );
+    const settings = { ...base, ...sourceSettings };
+    const cap = (name: string, maximum: number) =>
+      String(
+        Math.min(
+          maximum,
+          ...[base[name], settings[name]]
+            .map(Number)
+            .filter(value => Number.isFinite(value) && value > 0),
+        ),
+      );
+    return {
+      ...settings,
+      max_threads: Number(cap('max_threads', 2)),
+      max_block_size: cap('max_block_size', 1024),
+      max_execution_time: Number(cap('max_execution_time', 5)),
+      // ClickHouse can reject the estimated candidate range before LIMIT runs.
+      // Keep the existing SQL-sample policy unless the source explicitly sets a hard read cap.
+      max_rows_to_read: sourceSettings.max_rows_to_read ?? '0',
+      max_bytes_to_read: cap('max_bytes_to_read', 268435456),
+      timeout_overflow_mode: 'throw',
+      read_overflow_mode: 'throw',
+      result_overflow_mode: 'throw',
+      group_by_overflow_mode: 'throw',
+    };
+  }
+
   async getMapKeys({
     databaseName,
     tableName,
@@ -889,6 +923,7 @@ export class Metadata {
     dateRange,
     timestampValueExpression,
     signal,
+    querySettings,
   }: {
     databaseName: string;
     tableName: string;
@@ -900,8 +935,19 @@ export class Metadata {
     dateRange?: [Date, Date];
     timestampValueExpression?: string;
     signal?: AbortSignal;
+    querySettings?: QuerySettings;
   }) {
     inlineNonNegativeInt(maxKeys, 'maxKeys');
+    const discoverySettings = this.getFieldDiscoverySettings(querySettings);
+    const sampleRows = Math.min(
+      50000,
+      ...[
+        this.getClickHouseSettings().max_rows_to_read,
+        discoverySettings.max_rows_to_read,
+      ]
+        .map(Number)
+        .filter(value => Number.isFinite(value) && value > 0),
+    );
 
     // Align date range to rollup granularity for consistent cache keys
     const alignedDateRange =
@@ -913,11 +959,12 @@ export class Metadata {
       dateRange && timestampValueExpression
         ? `${dateRange[0].getTime()}-${dateRange[1].getTime()}-${timestampValueExpression}`
         : '';
-    const cacheKey = metricName
+    const baseCacheKey = metricName
       ? `${connectionId}.${databaseName}.${tableName}.${column}.${metricName}.${dateRangeCacheSuffix}.keys`
       : metadataMVs && alignedDateRange
         ? `${connectionId}.${databaseName}.${tableName}.${column}.${alignedDateRange[0].getTime()}.${alignedDateRange[1].getTime()}.keys`
         : `${connectionId}.${databaseName}.${tableName}.${column}.${dateRangeCacheSuffix}.keys`;
+    const cacheKey = `${baseCacheKey}.${objectHash({ discoverySettings, maxKeys, sampleRows })}.discovery-v1`;
     const cachedKeys = this.cache.get<string[]>(cacheKey);
 
     if (cachedKeys != null) {
@@ -955,7 +1002,8 @@ export class Metadata {
             query: sql.sql,
             query_params: sql.params,
             connectionId,
-            clickhouse_settings: this.getClickHouseSettings(),
+            clickhouse_settings: discoverySettings,
+            abort_signal: signal,
           })
           .then(r => r.json<{ key: string }>())
           .then(d => d.data.map(r => r.key).filter(Boolean));
@@ -968,7 +1016,7 @@ export class Metadata {
           'getMapKeys rollup query failed for key text index query',
           e,
         );
-        return [];
+        throw e;
       }
     } else if (textIndexInfo?.kv?.indexName && canQueryMergeTreeTextIndex) {
       const partsFilter = await this.partsOverlapFilter({
@@ -991,7 +1039,8 @@ export class Metadata {
             query: sql.sql,
             query_params: sql.params,
             connectionId,
-            clickhouse_settings: this.getClickHouseSettings(),
+            clickhouse_settings: discoverySettings,
+            abort_signal: signal,
           })
           .then(r => r.json<{ key: string }>())
           .then(d => d.data.map(r => r.key).filter(Boolean));
@@ -1004,14 +1053,14 @@ export class Metadata {
           'getMapKeys rollup query failed for kv text index query',
           e,
         );
-        return [];
+        throw e;
       }
     }
 
     // Rollup path: query the key rollup table filtered by ColumnIdentifier and date range
     if (metadataMVs && alignedDateRange) {
       const rollupKeys = await this.cache.getOrFetch<string[]>(
-        cacheKey,
+        `${cacheKey}.rollup`,
         async () => {
           try {
             const startExpr = renderStartOfBucketExpr(
@@ -1051,24 +1100,22 @@ export class Metadata {
                 query: sql.sql,
                 query_params: sql.params,
                 connectionId,
-                clickhouse_settings: {
-                  ...this.getClickHouseSettings(),
-                  timeout_overflow_mode: 'break',
-                  max_execution_time: 15,
-                  max_rows_to_read: '0',
-                },
+                clickhouse_settings: discoverySettings,
                 abort_signal: signal,
               })
               .then(res => res.json<{ Key: string }>())
               .then(d => d.data.map(row => row.Key).filter(k => k));
           } catch (e) {
             console.warn('getMapKeys rollup query failed', e);
-            return [];
+            throw e;
           }
         },
       );
 
-      if (rollupKeys.length > 0) return rollupKeys;
+      if (rollupKeys.length > 0) {
+        this.cache.set(cacheKey, rollupKeys);
+        return rollupKeys;
+      }
     }
 
     // Original path: scan main table
@@ -1127,9 +1174,7 @@ export class Metadata {
           }}, 'keys') AS keys
           FROM ${tableExpr({ database: databaseName, table: tableName })} ${where}
           LIMIT ${{
-            Int32: this.getClickHouseSettings().max_rows_to_read
-              ? Number(this.getClickHouseSettings().max_rows_to_read)
-              : DEFAULT_METADATA_MAX_ROWS_TO_READ,
+            Int32: sampleRows,
           }}
         )
         SELECT groupUniqArrayArray(${{ UNSAFE_RAW_SQL: inlineNonNegativeInt(maxKeys, 'maxKeys') }})(keys) as keysArr
@@ -1142,9 +1187,7 @@ export class Metadata {
           }}, 'keys') AS keysArr
           FROM ${tableExpr({ database: databaseName, table: tableName })} ${where}
           LIMIT ${{
-            Int32: this.getClickHouseSettings().max_rows_to_read
-              ? Number(this.getClickHouseSettings().max_rows_to_read)
-              : DEFAULT_METADATA_MAX_ROWS_TO_READ,
+            Int32: sampleRows,
           }}
         )
         SELECT DISTINCT lowCardinalityKeys(arrayJoin(keysArr)) as key
@@ -1161,14 +1204,7 @@ export class Metadata {
           query: sql.sql,
           query_params: sql.params,
           connectionId,
-          clickhouse_settings: {
-            ...this.getClickHouseSettings(),
-            // Max 15 seconds to get keys
-            timeout_overflow_mode: 'break',
-            max_execution_time: 15,
-            // Set the value to 0 (unlimited) so that the LIMIT is used instead
-            max_rows_to_read: '0',
-          },
+          clickhouse_settings: discoverySettings,
           abort_signal: signal,
         })
         .then(res => res.json<{ keysArr?: string[]; key?: string }>())
@@ -1678,9 +1714,11 @@ export class Metadata {
     metadataMVs,
     dateRange,
     timestampValueExpression,
+    querySettings,
   }: TableConnection & {
     dateRange?: [Date, Date];
     timestampValueExpression?: string;
+    querySettings?: QuerySettings;
   }) {
     const fields: Field[] = [];
     const columns = await this.getColumns({
@@ -1702,52 +1740,52 @@ export class Metadata {
     const mapColumns =
       filterColumnMetaByType(columns, [JSDataType.Map, JSDataType.JSON]) ?? [];
 
-    await Promise.all(
-      mapColumns.map(async column => {
-        if (convertCHDataTypeToJSType(column.type) === JSDataType.JSON) {
-          const paths = await this.getJSONKeys({
-            databaseName,
-            tableName,
-            column: column.name,
-            connectionId,
-            metricName,
-            dateRange,
-            timestampValueExpression,
-          });
-
-          for (const path of paths) {
-            fields.push({
-              path: [column.name, path.key],
-              type: path.chType,
-              jsType: convertCHDataTypeToJSType(path.chType),
-            });
-          }
-          return;
-        }
-
-        const keys = await this.getMapKeys({
+    // Serialize dynamic-column scans so two large maps do not compete for memory.
+    for (const column of mapColumns) {
+      if (convertCHDataTypeToJSType(column.type) === JSDataType.JSON) {
+        const paths = await this.getJSONKeys({
           databaseName,
           tableName,
           column: column.name,
           connectionId,
           metricName,
-          metadataMVs,
           dateRange,
           timestampValueExpression,
         });
 
-        const match = column.type.match(/Map\(.+,\s*(.+)\)/);
-        const chType = match?.[1] ?? 'String'; // default to string ?
-
-        for (const key of keys) {
+        for (const path of paths) {
           fields.push({
-            path: [column.name, key],
-            type: chType,
-            jsType: convertCHDataTypeToJSType(chType),
+            path: [column.name, path.key],
+            type: path.chType,
+            jsType: convertCHDataTypeToJSType(path.chType),
           });
         }
-      }),
-    );
+        continue;
+      }
+
+      const keys = await this.getMapKeys({
+        databaseName,
+        tableName,
+        column: column.name,
+        connectionId,
+        metricName,
+        metadataMVs,
+        querySettings,
+        dateRange,
+        timestampValueExpression,
+      });
+
+      const match = column.type.match(/Map\(.+,\s*(.+)\)/);
+      const chType = match?.[1] ?? 'String'; // default to string ?
+
+      for (const key of keys) {
+        fields.push({
+          path: [column.name, key],
+          type: chType,
+          jsType: convertCHDataTypeToJSType(chType),
+        });
+      }
+    }
 
     return fields;
   }
