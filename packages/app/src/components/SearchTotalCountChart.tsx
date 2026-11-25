@@ -64,6 +64,8 @@ export function useSearchTotalCount(
     refetchOnWindowFocus: false,
     placeholderData: keepPreviousData, // no need to flash loading state when in live tail
     enableQueryChunking: true,
+    enableParallelQueries:
+      enableParallelQueries && me?.team?.parallelizeWhenPossible,
     enabled: enabled && !isLoadingMe,
   });
 

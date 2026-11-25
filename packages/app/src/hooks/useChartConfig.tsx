@@ -1,3 +1,4 @@
+import { chunk } from 'lodash';
 import {
   chSqlToAliasMap,
   ClickHouseQueryError,
@@ -82,6 +83,12 @@ type TChunk = {
   isComplete: boolean;
 };
 
+const isKeywordChart = (config: ChartConfigWithOptDateRange) =>
+  isBuilderChartConfig(config) &&
+  config.whereLanguage === 'lucene' &&
+  typeof config.where === 'string' &&
+  getSearchQueryTraits(config.where).hasKeyword;
+
 const shouldUseChunking = (
   config: ChartConfigWithOptDateRange,
 ): config is ChartConfigWithDateRange & {
@@ -110,11 +117,7 @@ export const getGranularityAlignedTimeWindows = (
   const [startDate, endDate] = config.dateRange;
   // Full-text histograms still inspect many matches even with a text index.
   // Keep each request bounded and publish complete buckets progressively.
-  const hasKeyword =
-    isBuilderChartConfig(config) &&
-    config.whereLanguage === 'lucene' &&
-    typeof config.where === 'string' &&
-    getSearchQueryTraits(config.where).hasKeyword;
+  const hasKeyword = isKeywordChart(config);
   const windowsUnaligned = generateTimeWindowsDescending(
     startDate,
     endDate,
@@ -213,40 +216,58 @@ async function* fetchDataInChunks({
     : {};
 
   if (enableParallelQueries) {
-    // fetch in parallel
-    const promises = windows.map(async (w, index) => {
-      const windowedConfig = windowedConfigFor(w);
-      return {
-        index,
-        queryResult: await clickhouseClient.queryChartConfig({
-          config: windowedConfig,
-          metadata,
-          opts: {
-            abort_signal: signal,
-            clickhouse_settings: clickHouseSettings,
-          },
-          querySettings,
-        }),
-      };
-    });
-    const remainingPromises = [...promises];
-    const bufferedChunks = new Array(windows.length);
-    let flushed = 0;
-    for (let i = 0; i < promises.length; i++) {
-      // receive any promise in the array that resolves
-      const { index, queryResult } = await Promise.race(remainingPromises);
-      // add to an ordered buffer array, keeping in mind the flushed count thus far
-      bufferedChunks[index - flushed] = queryResult;
-      // use promises array (doesn't change in size) to find the index in the ever-changing remainingPromises array
-      const resolvedPromiseIdx = remainingPromises.indexOf(promises[index]);
-      // use found index to remove entry from remainingPromises
-      remainingPromises.splice(resolvedPromiseIdx, 1);
-      // while bufferedChunks has in-ordered data, flush it
-      while (bufferedChunks.length > 0 && bufferedChunks[0] !== undefined) {
-        // remove data from front so that it always arrives in order
-        const chunk = bufferedChunks.shift();
-        yield { chunk, isComplete: bufferedChunks.length === 0 };
-        flushed += 1;
+    // Keyword searches can cover many windows. Bound their fan-out while
+    // retaining the existing parallel behavior for other chart types.
+    const groups = isKeywordChart(config) ? chunk(windows, 2) : [windows];
+    for (const [groupIndex, group] of groups.entries()) {
+      if (signal.aborted) return;
+      const groupController = new AbortController();
+      const abortGroup = () => groupController.abort();
+      signal.addEventListener('abort', abortGroup, { once: true });
+      try {
+        const promises = group.map(async (w, index) => {
+          const windowedConfig = windowedConfigFor(w);
+          return {
+            index,
+            queryResult: await clickhouseClient.queryChartConfig({
+              config: windowedConfig,
+              metadata,
+              opts: {
+                abort_signal: groupController.signal,
+                clickhouse_settings: clickHouseSettings,
+              },
+              querySettings,
+            }),
+          };
+        });
+        const remainingPromises = [...promises];
+        const bufferedChunks = new Array(group.length);
+        let flushed = 0;
+        for (let i = 0; i < promises.length; i++) {
+          // receive any promise in the array that resolves
+          const { index, queryResult } = await Promise.race(remainingPromises);
+          // add to an ordered buffer array, keeping in mind the flushed count thus far
+          bufferedChunks[index - flushed] = queryResult;
+          // use promises array (doesn't change in size) to find the index in the ever-changing remainingPromises array
+          const resolvedPromiseIdx = remainingPromises.indexOf(promises[index]);
+          // use found index to remove entry from remainingPromises
+          remainingPromises.splice(resolvedPromiseIdx, 1);
+          // while bufferedChunks has in-ordered data, flush it
+          while (bufferedChunks.length > 0 && bufferedChunks[0] !== undefined) {
+            // remove data from front so that it always arrives in order
+            const chunk = bufferedChunks.shift();
+            yield {
+              chunk,
+              isComplete:
+                groupIndex === groups.length - 1 && bufferedChunks.length === 0,
+            };
+            flushed += 1;
+          }
+        }
+      } finally {
+        // Stop a failed group's peer before a retry starts new requests.
+        abortGroup();
+        signal.removeEventListener('abort', abortGroup);
       }
     }
     return;
