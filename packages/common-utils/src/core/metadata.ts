@@ -56,6 +56,7 @@ import {
   TextIndexColumnQueryOptions,
   TextIndexMapColumnQueryOptions,
 } from './utils';
+import { getPassthroughViewTables } from './viewTextSearch';
 
 // If filters initially are taking too long to load, decrease this number.
 // Between 1e6 - 5e6 is a good range.
@@ -303,6 +304,8 @@ export type SkipIndexMetadata = {
   typeFull: string; // e.g., 'text(tokenizer='splitByNonAlpha')'
   expression: string; // e.g., "tokens(lower(Body))"
   granularity: number;
+  /** Proven shared text-search contract, not a physical index on the view. */
+  inheritedFromView?: true;
 };
 
 export class Metadata {
@@ -2015,13 +2018,16 @@ export class Metadata {
     databaseName,
     tableName,
     connectionId,
+    includeViewTextIndices = false,
   }: {
     databaseName: string;
     tableName: string;
     connectionId: string;
+    /** Search-only metadata: inherited indexes cannot serve dictionary reads on a view. */
+    includeViewTextIndices?: boolean;
   }): Promise<SkipIndexMetadata[]> {
     return this.cache.getOrFetch<SkipIndexMetadata[]>(
-      `${connectionId}.${databaseName}.${tableName}.skipIndices`,
+      `${connectionId}.${databaseName}.${tableName}.skipIndices${includeViewTextIndices ? '.viewTextSearch' : ''}`,
       async () => {
         const tableMetadata = await this.queryTableMetadata({
           cache: this.cache,
@@ -2029,6 +2035,15 @@ export class Metadata {
           table: tableName,
           connectionId,
         });
+
+        if (includeViewTextIndices && tableMetadata?.engine === 'View') {
+          return this.getViewTextSearchIndices({
+            databaseName,
+            tableName,
+            connectionId,
+            selectQuery: tableMetadata.as_select,
+          });
+        }
 
         let database = databaseName;
         let table = tableName;
@@ -2071,6 +2086,98 @@ export class Metadata {
         }
       },
     );
+  }
+
+  private async getViewTextSearchIndices({
+    databaseName,
+    tableName,
+    connectionId,
+    selectQuery,
+  }: {
+    databaseName: string;
+    tableName: string;
+    connectionId: string;
+    selectQuery: string;
+  }): Promise<SkipIndexMetadata[]> {
+    const view = getPassthroughViewTables(selectQuery);
+    if (!view) return [];
+
+    const columns = await this.getColumns({
+      databaseName,
+      tableName,
+      connectionId,
+    });
+    // A CREATE VIEW column list can rename/reorder the output independently
+    // of the SELECT projection. Do not infer lineage from SELECT alone.
+    if (
+      JSON.stringify(columns.map(column => column.name)) !==
+      JSON.stringify(view.columns)
+    )
+      return [];
+
+    const branches = await Promise.all(
+      view.tables.map(async reference => {
+        const source = {
+          databaseName: reference.database ?? databaseName,
+          tableName: reference.table,
+          connectionId,
+        };
+        const table = await this.queryTableMetadata({
+          database: source.databaseName,
+          table: source.tableName,
+          connectionId,
+          cache: this.cache,
+        });
+        // Only one level of static MergeTree leaves is supported. This also
+        // prevents view cycles and avoids assuming uniform distributed shards.
+        if (!table?.engine.endsWith('MergeTree')) return [];
+        const sourceColumns = await this.getColumns(source);
+        const sourceTypes = new Map(
+          sourceColumns.map(column => [column.name, column.type]),
+        );
+        if (
+          columns.some(column => sourceTypes.get(column.name) !== column.type)
+        )
+          return [];
+        return this.getSkipIndices(source);
+      }),
+    );
+
+    const indexedColumn = (expression: string) => {
+      // Preserve whitespace inside quoted identifiers: `raw_ log` is a
+      // different column from raw_log, even though both can hold text.
+      const name =
+        /^lower\s*\(\s*([A-Za-z_][A-Za-z0-9_]*|`[A-Za-z_][A-Za-z0-9_]*`|"[A-Za-z_][A-Za-z0-9_]*")\s*\)$/.exec(
+          expression.trim(),
+        )?.[1];
+      return name == null ? undefined : unquoteIdentifier(name);
+    };
+    const hasSupportedTokenizer = (index: SkipIndexMetadata) =>
+      index.type === 'text' &&
+      index.typeFull.replace(/[\s']+/g, '') ===
+        'text(tokenizer=splitByNonAlpha)';
+
+    return (branches[0] ?? [])
+      .filter(index => {
+        if (!hasSupportedTokenizer(index)) return false;
+        const columnName = indexedColumn(index.expression);
+        // Inherit only the lowercase String contract used by implicit searches.
+        // Direct/case-sensitive and preprocessed indexes keep their existing path.
+        if (
+          !columns.some(
+            column => column.type === 'String' && columnName === column.name,
+          )
+        )
+          return false;
+        return branches.every(indices =>
+          indices.some(
+            candidate =>
+              hasSupportedTokenizer(candidate) &&
+              indexedColumn(candidate.expression) === columnName,
+          ),
+        );
+      })
+      .map(index => ({ ...index, inheritedFromView: true }));
   }
 
   /**

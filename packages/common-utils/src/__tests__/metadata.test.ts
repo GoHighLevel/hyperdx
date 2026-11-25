@@ -9,7 +9,13 @@ import {
 import * as renderChartConfigModule from '@/core/renderChartConfig';
 import { timeFilterExpr } from '@/core/renderChartConfig';
 import { isBuilderChartConfig } from '@/guards';
-import { BuilderChartConfigWithDateRange, SourceKind, TSource } from '@/types';
+import { CustomSchemaSQLSerializerV2, SearchQueryBuilder } from '@/queryParser';
+import {
+  BuilderChartConfigWithDateRange,
+  SourceKind,
+  TSource,
+  UseTextIndex,
+} from '@/types';
 
 // Mock ClickhouseClient
 const mockClickhouseClient = {
@@ -447,6 +453,243 @@ describe('Metadata', () => {
   describe('getSkipIndices', () => {
     beforeEach(() => {
       mockCache.getOrFetch.mockImplementation((key, queryFn) => queryFn());
+    });
+
+    describe('view text search discovery', () => {
+      const options = {
+        databaseName: 'test_db',
+        tableName: 'unified',
+        connectionId: 'test_connection',
+        includeViewTextIndices: true,
+      };
+      const columns = [
+        { name: 'timestamp', type: 'DateTime64(9)' },
+        { name: 'raw_log', type: 'String' },
+      ];
+      const textIndex = {
+        name: 'idx_raw_log_text',
+        type: 'text',
+        typeFull: 'text(tokenizer = splitByNonAlpha)',
+        expression: 'lower(raw_log)',
+        granularity: 100000000,
+      };
+
+      function mockView(
+        secondIndices = [textIndex],
+        viewColumns = columns,
+        secondColumns = columns,
+      ) {
+        (mockClickhouseClient.query as jest.Mock).mockImplementation(
+          async ({ query, query_params }) => {
+            const values = Object.values(query_params ?? {});
+            let data: unknown[] = [];
+            if (query.includes('system.tables')) {
+              data = values.includes('unified')
+                ? [
+                    {
+                      engine: 'View',
+                      as_select:
+                        'SELECT timestamp, raw_log FROM test_db.a UNION ALL SELECT timestamp, raw_log FROM test_db.b',
+                    },
+                  ]
+                : [{ engine: 'MergeTree' }];
+            } else if (query.includes('system.data_skipping_indices')) {
+              data = values.includes('a')
+                ? [textIndex]
+                : values.includes('b')
+                  ? secondIndices
+                  : [];
+            } else if (query.startsWith('DESCRIBE')) {
+              data = values.includes('unified')
+                ? viewColumns
+                : values.includes('b')
+                  ? secondColumns
+                  : columns;
+            }
+            return { json: async () => ({ data }) };
+          },
+        );
+      }
+
+      it('discovers compatible lowercase indexes without requiring matching index names', async () => {
+        mockView([{ ...textIndex, name: 'other_index_name' }]);
+        expect(await metadata.getSkipIndices(options)).toEqual([
+          { ...textIndex, inheritedFromView: true },
+        ]);
+      });
+
+      it.each(
+        [
+          [],
+          [{ ...textIndex, expression: 'raw_log' }],
+          [{ ...textIndex, expression: 'lower("raw_ log")' }],
+          [{ ...textIndex, typeFull: 'text(tokenizer = ngrams(3))' }],
+          [
+            {
+              ...textIndex,
+              typeFull:
+                'text(tokenizer = splitByNonAlpha, preprocessor = lower(raw_log))',
+            },
+          ],
+        ].map(indices => ({ indices })),
+      )(
+        'does not infer compatibility for missing or different branch indexes: $indices',
+        async ({ indices }) => {
+          mockView(indices);
+          expect(await metadata.getSkipIndices(options)).toEqual([]);
+        },
+      );
+
+      it('rejects renamed output columns declared by the view schema', async () => {
+        mockView(
+          [textIndex],
+          [columns[0], { name: 'message', type: 'String' }],
+        );
+        expect(await metadata.getSkipIndices(options)).toEqual([]);
+      });
+
+      it('rejects implicit conversions across branch column types', async () => {
+        mockView([textIndex], columns, [
+          columns[0],
+          { name: 'raw_log', type: 'FixedString(32)' },
+        ]);
+        expect(await metadata.getSkipIndices(options)).toEqual([]);
+      });
+
+      it('allows extra or reordered leaf columns outside the explicit view projection', async () => {
+        mockView([textIndex], columns, [
+          { name: 'other_column', type: 'String' },
+          columns[1],
+          columns[0],
+        ]);
+        expect(await metadata.getSkipIndices(options)).toEqual([
+          { ...textIndex, inheritedFromView: true },
+        ]);
+      });
+
+      it('does not expose virtual view indexes to dictionary or other metadata consumers', async () => {
+        mockView();
+        expect(
+          await metadata.getSkipIndices({
+            ...options,
+            includeViewTextIndices: false,
+          }),
+        ).toEqual([]);
+      });
+
+      it('uses a separate cached result for view-search discovery', async () => {
+        mockView();
+        const cached = new Metadata(mockClickhouseClient, new MetadataCache());
+        expect(
+          await cached.getSkipIndices({
+            ...options,
+            includeViewTextIndices: false,
+          }),
+        ).toEqual([]);
+        expect(await cached.getSkipIndices(options)).toEqual([
+          { ...textIndex, inheritedFromView: true },
+        ]);
+        const calls = (mockClickhouseClient.query as jest.Mock).mock.calls
+          .length;
+        expect(await cached.getSkipIndices(options)).toEqual([
+          { ...textIndex, inheritedFromView: true },
+        ]);
+        expect(mockClickhouseClient.query).toHaveBeenCalledTimes(calls);
+      });
+
+      it.each([UseTextIndex.Auto, UseTextIndex.Enabled])(
+        'preserves lowercase token, phrase, negation and wildcard searches in %s mode',
+        async mode => {
+          mockView();
+          jest.spyOn(metadata, 'getSetting').mockResolvedValue('1');
+          const serializer = new CustomSchemaSQLSerializerV2({
+            metadata,
+            databaseName: options.databaseName,
+            tableName: options.tableName,
+            connectionId: options.connectionId,
+            implicitColumnExpression: 'raw_log',
+            useTextIndexForImplicitColumn: mode,
+          });
+
+          expect(
+            await new SearchQueryBuilder('MiXeD', serializer).build(),
+          ).toBe("((hasAllTokens(lower(raw_log), lower('MiXeD'))))");
+          expect(
+            await new SearchQueryBuilder('-MiXeD', serializer).build(),
+          ).toBe("((NOT hasAllTokens(lower(raw_log), lower('MiXeD'))))");
+          const phrase = await new SearchQueryBuilder(
+            '"MiXeD Words"',
+            serializer,
+          ).build();
+          expect(phrase).toContain(
+            "hasAllTokens(lower(raw_log), lower('MiXeD Words'))",
+          );
+          expect(phrase).toContain(
+            "lower(raw_log) LIKE lower('%MiXeD Words%')",
+          );
+          const wildcard = await new SearchQueryBuilder(
+            'MiXeD*',
+            serializer,
+          ).build();
+          expect(wildcard).toContain("LIKE lower('MiXeD%')");
+          expect(wildcard).not.toContain('hasAllTokens');
+        },
+      );
+
+      it('keeps missing branch metadata on the existing case-insensitive path in Auto mode', async () => {
+        mockView([]);
+        jest.spyOn(metadata, 'getSetting').mockResolvedValue('1');
+        const serializer = new CustomSchemaSQLSerializerV2({
+          metadata,
+          databaseName: options.databaseName,
+          tableName: options.tableName,
+          connectionId: options.connectionId,
+          implicitColumnExpression: 'raw_log',
+          useTextIndexForImplicitColumn: UseTextIndex.Auto,
+        });
+        expect(await new SearchQueryBuilder('MiXeD', serializer).build()).toBe(
+          "((hasToken(lower(raw_log), lower('MiXeD'))))",
+        );
+      });
+
+      it('combines a deployment filter with an indexed slash-prefixed path search', async () => {
+        mockView();
+        jest.spyOn(metadata, 'getSetting').mockResolvedValue('1');
+        jest
+          .spyOn(metadata, 'getColumn')
+          .mockImplementation(async ({ column }) => ({
+            name: column,
+            type:
+              column === 'deployment_name'
+                ? 'LowCardinality(String)'
+                : 'String',
+            codec_expression: '',
+            comment: '',
+            default_expression: '',
+            default_type: '',
+            ttl_expression: '',
+          }));
+        const serializer = new CustomSchemaSQLSerializerV2({
+          metadata,
+          databaseName: options.databaseName,
+          tableName: options.tableName,
+          connectionId: options.connectionId,
+          implicitColumnExpression: 'raw_log',
+        });
+        const sql = await new SearchQueryBuilder(
+          'deployment_name:"appengine-api" AND "/snapshots"',
+          serializer,
+        ).build();
+        expect(sql).toContain(
+          "hasAllTokens(lower(raw_log), lower('/snapshots'))",
+        );
+        expect(sql).not.toContain('LIKE');
+        expect(sql).toContain('appengine-api');
+        // Preserve the full generated filter as an observable SQL contract.
+        expect(sql).toMatchInlineSnapshot(
+          `"((deployment_name = 'appengine-api') AND (hasAllTokens(lower(raw_log), lower('/snapshots'))))"`,
+        );
+      });
     });
 
     it('should query via cluster() for Distributed table skip indices', async () => {

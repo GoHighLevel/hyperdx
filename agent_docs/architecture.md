@@ -137,3 +137,32 @@ Note: Background tasks do **not** run in Vercel preview deployments (see
 - **API authentication**: Use authentication middleware on protected routes
 - **Secrets**: Never commit secrets; use `.env` files
 
+## Text search through passthrough views
+
+Implicit Lucene token search can discover a shared lowercase text index through
+an ordinary view with explicit, identical column projections over at most 16
+static `UNION ALL` branches. Every branch must be a direct MergeTree-family
+table with matching projected column types and a text index on `lower(column)`
+using `splitByNonAlpha`, without preprocessor or postprocessor expressions.
+Additional leaf columns are allowed. Auto mode then emits
+`hasAllTokens(lower(column), lower(needle))`. Non-whitespace terms such as
+`/snapshots` pass the original needle to ClickHouse without a residual `LIKE`
+scan. Punctuation is tokenized: `/snapshots` also matches the token `snapshots`
+without a slash; `foo/bar` matches both tokens regardless of their order. This
+is deliberate token-search behavior for compatible views. Whitespace phrases,
+wildcards and oversized token batches retain their existing verification.
+Existing direct-index sources are unaffected.
+
+This discovery is opt-in through
+`getSkipIndices({ includeViewTextIndices: true })` for query generation. It does
+not expose inherited index names to dictionary readers or other metadata
+consumers. Results are cached per connection, database, table and discovery
+mode. Nested views, joins, wildcard projections, aliases, transformed
+projections, differing tokenizers and missing branch indexes use the existing
+search path. Force enable still means the operator explicitly requests text
+search when compatible metadata cannot be proven; it does not globally make
+unknown indexes case-insensitive.
+
+For release validation, compare generated SQL and result equality, then measure
+read bytes and duration over identical fixed time windows for rare and common
+tokens. Index eligibility alone does not establish a latency improvement.
