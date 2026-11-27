@@ -25,7 +25,10 @@ import {
   isPromqlChartConfig,
   isRawSqlChartConfig,
 } from '@hyperdx/common-utils/dist/guards';
-import { getSearchQueryTraits } from '@hyperdx/common-utils/dist/queryParser';
+import {
+  getLuceneFields,
+  getSearchQueryTraits,
+} from '@hyperdx/common-utils/dist/queryParser';
 import { format } from '@hyperdx/common-utils/dist/sqlFormatter';
 import {
   BuilderChartConfigWithOptDateRange,
@@ -51,6 +54,7 @@ import {
   resolvePromqlQueryStep,
   substitutePromqlRangeMacros,
 } from '@/utils/promqlQueryStep';
+import { runSearchAnalytics } from '@/utils/searchQueryScheduler';
 import { generateTimeWindowsDescending } from '@/utils/searchWindows';
 
 import { useMVOptimizationExplanation } from './useMVOptimizationExplanation';
@@ -83,11 +87,30 @@ type TChunk = {
   isComplete: boolean;
 };
 
-const isKeywordChart = (config: ChartConfigWithOptDateRange) =>
-  isBuilderChartConfig(config) &&
-  config.whereLanguage === 'lucene' &&
-  typeof config.where === 'string' &&
-  getSearchQueryTraits(config.where).hasKeyword;
+const isFilteredSearchChart = (config: ChartConfigWithOptDateRange) => {
+  if (
+    !isBuilderChartConfig(config) ||
+    config.whereLanguage !== 'lucene' ||
+    typeof config.where !== 'string'
+  )
+    return false;
+  const idFields = [
+    'trace_id',
+    'TraceId',
+    'traceId',
+    'request_id',
+    'requestId',
+    'RequestId',
+  ];
+  const traits = getSearchQueryTraits(config.where, idFields);
+  return (
+    traits.hasKeyword ||
+    getLuceneFields(config.where).some(
+      field =>
+        field.includes('.') || (!traits.hasExactId && idFields.includes(field)),
+    )
+  );
+};
 
 const shouldUseChunking = (
   config: ChartConfigWithOptDateRange,
@@ -115,13 +138,13 @@ export const getGranularityAlignedTimeWindows = (
   windowDurationsSeconds?: number[],
 ): TimeWindow[] => {
   const [startDate, endDate] = config.dateRange;
-  // Full-text histograms still inspect many matches even with a text index.
+  // Filtered histograms can inspect many matches even with an index.
   // Keep each request bounded and publish complete buckets progressively.
-  const hasKeyword = isKeywordChart(config);
+  const hasSearchFilter = isFilteredSearchChart(config);
   const windowsUnaligned = generateTimeWindowsDescending(
     startDate,
     endDate,
-    windowDurationsSeconds ?? (hasKeyword ? [900, 3600] : undefined),
+    windowDurationsSeconds ?? (hasSearchFilter ? [900, 3600] : undefined),
   );
 
   const granularity =
@@ -215,10 +238,33 @@ async function* fetchDataInChunks({
     ? { readonly: '2' }
     : {};
 
+  const queryWindow = (
+    windowedConfig: ChartConfigWithOptDateRange,
+    requestSignal: AbortSignal,
+  ) => {
+    const execute = () =>
+      clickhouseClient.queryChartConfig({
+        config: windowedConfig,
+        metadata,
+        opts: {
+          abort_signal: requestSignal,
+          ...(enableParallelQueries
+            ? { clickhouse_settings: clickHouseSettings }
+            : {}),
+        },
+        querySettings,
+      });
+    return isFilteredSearchChart(config)
+      ? runSearchAnalytics(config.connection, requestSignal, execute)
+      : execute();
+  };
+
   if (enableParallelQueries) {
-    // Keyword searches can cover many windows. Bound their fan-out while
-    // retaining the existing parallel behavior for other chart types.
-    const groups = isKeywordChart(config) ? chunk(windows, 2) : [windows];
+    // Field and free-text searches share capacity across panels and keep
+    // complete buckets ordered while older windows are still running.
+    const groups = isFilteredSearchChart(config)
+      ? chunk(windows, 2)
+      : [windows];
     for (const [groupIndex, group] of groups.entries()) {
       if (signal.aborted) return;
       const groupController = new AbortController();
@@ -229,15 +275,10 @@ async function* fetchDataInChunks({
           const windowedConfig = windowedConfigFor(w);
           return {
             index,
-            queryResult: await clickhouseClient.queryChartConfig({
-              config: windowedConfig,
-              metadata,
-              opts: {
-                abort_signal: groupController.signal,
-                clickhouse_settings: clickHouseSettings,
-              },
-              querySettings,
-            }),
+            queryResult: await queryWindow(
+              windowedConfig,
+              groupController.signal,
+            ),
           };
         });
         const remainingPromises = [...promises];
@@ -277,14 +318,8 @@ async function* fetchDataInChunks({
   for (let i = 0; i < windows.length; i++) {
     const windowedConfig = windowedConfigFor(windows[i]);
 
-    const result = await clickhouseClient.queryChartConfig({
-      config: windowedConfig,
-      metadata,
-      opts: {
-        abort_signal: signal,
-      },
-      querySettings,
-    });
+    if (signal.aborted) return;
+    const result = await queryWindow(windowedConfig, signal);
 
     yield { chunk: result, isComplete: i === windows.length - 1 };
   }

@@ -206,6 +206,66 @@ describe('useOffsetPaginatedQuery', () => {
     expect(requestSignal.aborted).toBe(true);
   });
 
+  it('cancels only the replaced query while an independent search keeps running', async () => {
+    mockClickhouseClient.query.mockImplementation(() => new Promise(() => {}));
+    const { rerender, unmount } = renderHook(
+      ({ config }) => useOffsetPaginatedQuery(config),
+      {
+        wrapper,
+        initialProps: { config: createMockChartConfig({ where: 'first' }) },
+      },
+    );
+    await waitFor(() =>
+      expect(mockClickhouseClient.query).toHaveBeenCalledTimes(1),
+    );
+    const firstSignal: AbortSignal =
+      mockClickhouseClient.query.mock.calls[0][0].abort_signal;
+    const other = renderHook(
+      () =>
+        useOffsetPaginatedQuery(
+          createMockChartConfig({ where: 'independent' }),
+        ),
+      { wrapper },
+    );
+    await waitFor(() =>
+      expect(mockClickhouseClient.query).toHaveBeenCalledTimes(2),
+    );
+    const otherSignal: AbortSignal =
+      mockClickhouseClient.query.mock.calls[1][0].abort_signal;
+    rerender({ config: createMockChartConfig({ where: 'replacement' }) });
+    await waitFor(() =>
+      expect(mockClickhouseClient.query).toHaveBeenCalledTimes(3),
+    );
+    expect(firstSignal.aborted).toBe(true);
+    expect(otherSignal.aborted).toBe(false);
+    const replacementSignal: AbortSignal =
+      mockClickhouseClient.query.mock.calls[2][0].abort_signal;
+    unmount();
+    expect(replacementSignal.aborted).toBe(true);
+    expect(otherSignal.aborted).toBe(false);
+    other.unmount();
+  });
+
+  it('keeps a shared request alive until its final observer leaves', async () => {
+    mockClickhouseClient.query.mockImplementation(() => new Promise(() => {}));
+    const config = createMockChartConfig();
+    const first = renderHook(() => useOffsetPaginatedQuery(config), {
+      wrapper,
+    });
+    const second = renderHook(() => useOffsetPaginatedQuery(config), {
+      wrapper,
+    });
+    await waitFor(() =>
+      expect(mockClickhouseClient.query).toHaveBeenCalledTimes(1),
+    );
+    const signal: AbortSignal =
+      mockClickhouseClient.query.mock.calls[0][0].abort_signal;
+    first.unmount();
+    expect(signal.aborted).toBe(false);
+    second.unmount();
+    expect(signal.aborted).toBe(true);
+  });
+
   it.each([false, true])(
     'keeps a cached multi-page result atomic when later-page failure is %s',
     async fails => {

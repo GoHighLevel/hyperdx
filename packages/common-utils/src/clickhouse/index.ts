@@ -597,10 +597,13 @@ export abstract class BaseClickhouseClient {
     let attempts = 0;
     // retry query if fails
     while (attempts < 2) {
+      if (props.abort_signal?.aborted) throw props.abort_signal.reason;
       try {
         const res = await this.__query(props);
         return res;
       } catch (error: any) {
+        // A cancelled request must not retry or become a query error notification.
+        if (props.abort_signal?.aborted) throw props.abort_signal.reason;
         if (
           !this.maxRowReadOnly &&
           error.type === 'READONLY' &&

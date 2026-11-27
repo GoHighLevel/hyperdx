@@ -187,3 +187,19 @@ index/MV/raw scans are not cached as empty results, and an empty MV can fall
 back to the bounded sample. Total failures surface through the field UI;
 refresh failures retain existing cached fields. Cache-owned scans are bounded
 independently of observer cancellation so one editor cannot abort another.
+
+### Search analytics capacity and cancellation
+
+Filtered Lucene chart requests share two active slots per connection in each
+browser through `utils/searchQueryScheduler.ts`. Log-result and metadata
+requests remain outside this queue. Existing keyword windows also cover
+trace/request substring filters and nested JSON fields, preserving full bucket
+coverage; exact indexed identifier and deployment lookups retain their existing
+windows. Queued requests are removed when their own observer signal aborts, and
+active requests hold capacity until settlement. This is browser-local
+scheduling, not a global database concurrency limit. Shared chart/count
+observers keep TanStack ownership; cancellation must not use a broad
+query-prefix kill. Both ClickHouse clients recheck cancellation after settings
+discovery so abandoned work cannot dispatch late. Explicit quoted identifier
+searches retain equality semantics; substring searches are never silently
+narrowed.
