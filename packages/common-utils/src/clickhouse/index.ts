@@ -25,6 +25,8 @@ import {
 import { isBuilderChartConfig } from '@/guards';
 import { ChartConfigWithOptDateRange, QuerySettings } from '@/types';
 
+import { disableInlineQueryCache } from './queryCacheCompatibility';
+
 // export @clickhouse/client-common types
 export type {
   BaseResultSet,
@@ -595,12 +597,55 @@ export abstract class BaseClickhouseClient {
     props: QueryInputs<Format>,
   ): Promise<BaseResultSet<ReadableStream, Format>> {
     let attempts = 0;
-    // retry query if fails
-    while (attempts < 2) {
+    let retriedWithoutCache = false;
+    let request = props;
+    const partialResults = Object.entries(props.clickhouse_settings ?? {}).some(
+      ([name, value]) =>
+        /^(read|group_by|sort|result|timeout|set|join|transfer|distinct)_overflow_mode(_leaf)?$/.test(
+          name,
+        ) &&
+        (value === 'break' || value === 'any'),
+    );
+    if (partialResults) {
+      const query = disableInlineQueryCache(props.query);
+      if (query != null) {
+        request = {
+          ...props,
+          query,
+          clickhouse_settings: {
+            ...props.clickhouse_settings,
+            use_query_cache: 0,
+          },
+        };
+      }
+    }
+    // The READONLY and cache-compatibility recoveries are each allowed once.
+    while (attempts < 3) {
+      request.abort_signal?.throwIfAborted();
       try {
-        const res = await this.__query(props);
+        const res = await this.__query(request);
         return res;
       } catch (error: any) {
+        request.abort_signal?.throwIfAborted();
+        if (
+          !retriedWithoutCache &&
+          error?.type === 'QUERY_CACHE_USED_WITH_NON_THROW_OVERFLOW_MODE'
+        ) {
+          const query = disableInlineQueryCache(request.query);
+          if (query != null) {
+            retriedWithoutCache = true;
+            request = {
+              ...request,
+              query,
+              clickhouse_settings: {
+                ...request.clickhouse_settings,
+                use_query_cache: 0,
+              },
+            };
+            attempts++;
+            continue;
+          }
+        }
         if (
           !this.maxRowReadOnly &&
           error.type === 'READONLY' &&

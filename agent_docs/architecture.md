@@ -137,3 +137,21 @@ Note: Background tasks do **not** run in Vercel preview deployments (see
 - **API authentication**: Use authentication middleware on protected routes
 - **Secrets**: Never commit secrets; use `.env` files
 
+## Query-result cache compatibility
+
+The shared ClickHouse client disables result caching for requests that
+explicitly allow partial results through overflow modes. It preserves those
+modes and query budgets. If an inherited or SQL-level setting instead triggers
+ClickHouse's `QUERY_CACHE_USED_WITH_NON_THROW_OVERFLOW_MODE` error, it retries
+once without result caching. This error is rejected before query execution;
+memory, timeout, permission and other failures are not retried by this recovery.
+
+An inline cache setting takes precedence over request settings, so recovery
+edits only supported `use_query_cache` assignments in SQL SETTINGS clauses.
+Filters, quoted strings, comments, parameters used by predicates and limits
+remain intact. Unsupported cache expressions or SQL over 128 KB retain the
+original error. Cache disabling is per request, including settings-bootstrap
+calls; no source, user profile or server setting is changed persistently.
+Compatible requests retain their configured cache behaviour. This does not make
+historical scans faster, guarantee cache residency, or resolve a readonly
+profile that forbids cache changes.
