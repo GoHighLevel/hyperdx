@@ -124,6 +124,7 @@ function useFacets({
   const { data: me } = api.useMe();
   const queryScoped = mode === 'exact' && source?.kind === 'log';
   const broadFields = useAllFields(tableConnection, {
+    querySettings: source?.querySettings,
     dateRange,
     timestampValueExpression: source?.timestampValueExpression,
     enabled: enabled && !queryScoped,

@@ -24,6 +24,7 @@ import {
 import { useQueryHistory } from '@/utils';
 
 import InputLanguageSwitch from './InputLanguageSwitch';
+import { syncLuceneCommentOverlay } from './luceneCommentOverlay';
 import { toggleLuceneLineComments } from './queryComments';
 
 import styles from './AutocompleteInput.module.scss';
@@ -96,6 +97,21 @@ export default function AutocompleteInput({
   );
   const [inputWidth, setInputWidth] = useState<number>(720);
   const commentOverlayRef = useRef<HTMLPreElement>(null);
+
+  const syncCommentOverlay = useCallback(() => {
+    if (inputRef.current && commentOverlayRef.current) {
+      syncLuceneCommentOverlay(inputRef.current, commentOverlayRef.current);
+    }
+  }, [inputRef]);
+  useLayoutEffect(() => {
+    if (enableCommentToggle) syncCommentOverlay();
+  }, [enableCommentToggle, value, size, rightSectionWidth, syncCommentOverlay]);
+  useLayoutEffect(() => {
+    if (!enableCommentToggle || !inputRef.current) return;
+    const observer = new ResizeObserver(syncCommentOverlay);
+    observer.observe(inputRef.current);
+    return () => observer.disconnect();
+  }, [enableCommentToggle, inputRef, syncCommentOverlay]);
 
   const [selectedAutocompleteIndex, setSelectedAutocompleteIndex] =
     useState(-1);
@@ -512,12 +528,6 @@ export default function AutocompleteInput({
               <pre
                 ref={commentOverlayRef}
                 className={cx(styles.commentOverlay, styles[`size-${size}`])}
-                style={{
-                  paddingRight:
-                    typeof rightSectionWidth === 'number'
-                      ? rightSectionWidth + 12
-                      : undefined,
-                }}
                 aria-hidden="true"
                 data-testid="lucene-comment-highlighting"
               >
@@ -530,7 +540,7 @@ export default function AutocompleteInput({
                           : undefined
                       }
                     >
-                      {line}
+                      {line || (index === lines.length - 1 ? '\u200b' : '')}
                     </span>
                     {index < lines.length - 1 ? '\n' : null}
                   </span>

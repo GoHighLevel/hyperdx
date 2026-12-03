@@ -137,3 +137,69 @@ Note: Background tasks do **not** run in Vercel preview deployments (see
 - **API authentication**: Use authentication middleware on protected routes
 - **Secrets**: Never commit secrets; use `.env` files
 
+## Text search through passthrough views
+
+Implicit Lucene token search can discover a shared lowercase text index through
+an ordinary view with explicit, identical column projections over at most 16
+static `UNION ALL` branches. Every branch must be a direct MergeTree-family
+table with matching projected column types and a text index on `lower(column)`
+using `splitByNonAlpha`, without preprocessor or postprocessor expressions.
+Additional leaf columns are allowed. Auto mode then emits
+`hasAllTokens(lower(column), lower(needle))`. Non-whitespace terms such as
+`/snapshots` pass the original needle to ClickHouse without a residual `LIKE`
+scan. Punctuation is tokenized: `/snapshots` also matches the token `snapshots`
+without a slash; `foo/bar` matches both tokens regardless of their order. This
+is deliberate token-search behavior for compatible views. Whitespace phrases,
+wildcards and oversized token batches retain their existing verification.
+Existing direct-index sources are unaffected.
+
+This discovery is opt-in through
+`getSkipIndices({ includeViewTextIndices: true })` for query generation. It does
+not expose inherited index names to dictionary readers or other metadata
+consumers. Results are cached per connection, database, table and discovery
+mode. Nested views, joins, wildcard projections, aliases, transformed
+projections, differing tokenizers and missing branch indexes use the existing
+search path. Force enable still means the operator explicitly requests text
+search when compatible metadata cannot be proven; it does not globally make
+unknown indexes case-insensitive.
+
+For release validation, compare generated SQL and result equality, then measure
+read bytes and duration over identical fixed time windows for rare and common
+tokens. Index eligibility alone does not establish a latency improvement.
+
+
+### Dynamic field discovery budgets
+
+Map field suggestions use request-scoped source query settings, including the
+source memory limit. Discovery caps reader threads at two, blocks at 1024 rows,
+execution at five seconds, and read bytes at 256 MiB; smaller configured budgets
+are respected. Raw fallback samples at most 50,000 rows and scans map columns
+sequentially per table. This is a suggestion sample, not an exhaustive field
+inventory; rare keys can be absent while explicit queries remain valid.
+
+The team metadata row preference controls the SQL sample. Unless the source
+explicitly sets a hard `max_rows_to_read`, discovery keeps that setting at zero:
+ClickHouse can reject an estimated candidate range before SQL LIMIT runs.
+Physical rows read can exceed the sample due to block-level overread. Memory,
+byte, thread and time guards still apply. Settings and sample budgets are part
+of discovery cache keys and never mutate global metadata settings. Failed
+index/MV/raw scans are not cached as empty results, and an empty MV can fall
+back to the bounded sample. Total failures surface through the field UI;
+refresh failures retain existing cached fields. Cache-owned scans are bounded
+independently of observer cancellation so one editor cannot abort another.
+
+### Search analytics capacity and cancellation
+
+Filtered Lucene chart requests share two active slots per connection in each
+browser through `utils/searchQueryScheduler.ts`. Log-result and metadata
+requests remain outside this queue. Existing keyword windows also cover
+trace/request substring filters and nested JSON fields, preserving full bucket
+coverage; exact indexed identifier and deployment lookups retain their existing
+windows. Queued requests are removed when their own observer signal aborts, and
+active requests hold capacity until settlement. This is browser-local
+scheduling, not a global database concurrency limit. Shared chart/count
+observers keep TanStack ownership; cancellation must not use a broad
+query-prefix kill. Both ClickHouse clients recheck cancellation after settings
+discovery so abandoned work cannot dispatch late. Explicit quoted identifier
+searches retain equality semantics; substring searches are never silently
+narrowed.

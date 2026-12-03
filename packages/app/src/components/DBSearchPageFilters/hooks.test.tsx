@@ -689,6 +689,38 @@ describe('useFetchFacets', () => {
       expect(call?.[1]?.enabled).toBe(true);
     });
 
+    it('passes the selected source query settings into broad field discovery', () => {
+      setupDefaultMocks({ withMVs: false });
+      const querySettings = [
+        { setting: 'max_memory_usage', value: '8589934592' },
+      ];
+      mockSourceQuery({
+        id: 'source1',
+        name: 'logs',
+        connection: 'conn1',
+        from: CHART_CONFIG.from,
+        timestampValueExpression: 'Timestamp',
+        defaultTableSelectExpression: '*',
+        kind: SourceKind.Log,
+        querySettings,
+      });
+      const { wrapper } = makeWrapper();
+      renderHook(
+        () =>
+          useFetchFacets({
+            chartConfig: CHART_CONFIG,
+            sourceId: 'source1',
+            dateRange: DATE_RANGE,
+            mode: 'all',
+            disableValues: true,
+          }),
+        { wrapper },
+      );
+      expect(useAllFields.mock.calls.at(-1)?.[1]).toEqual(
+        expect.objectContaining({ querySettings }),
+      );
+    });
+
     it('still surfaces field metadata via data.keys even while deferring values', () => {
       setupDefaultMocks({ withMVs: false });
       const { wrapper } = makeWrapper();

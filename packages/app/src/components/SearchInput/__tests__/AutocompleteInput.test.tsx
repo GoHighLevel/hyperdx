@@ -242,3 +242,53 @@ it('reports focus and blur without starting focused', async () => {
   fireEvent.blur(input);
   expect(onFocusChange).toHaveBeenLastCalledWith(false);
 });
+
+it('keeps the highlighted text aligned with the native editing surface after an edit', () => {
+  render(<Editor initial="service:api" />);
+  const input = screen.getByRole<HTMLTextAreaElement>('textbox');
+  input.style.lineHeight = '18.6px';
+  input.style.paddingRight = '22px';
+  input.style.letterSpacing = '0.3px';
+  fireEvent.change(input, { target: { value: 'service:api AND /snapshots' } });
+  expect(screen.getByTestId('lucene-comment-highlighting')).toHaveStyle({
+    lineHeight: '18.6px',
+    paddingRight: '22px',
+    letterSpacing: '0.3px',
+  });
+});
+
+it('inserts typed text in the middle of an existing query without moving to the end', async () => {
+  render(<Editor initial={'service:"api" AND /snapshots'} />);
+  const input = screen.getByRole<HTMLTextAreaElement>('textbox');
+  await userEvent.click(input);
+  input.setSelectionRange(13, 13);
+  fireEvent.select(input);
+  await userEvent.keyboard(' AND namespace:prod');
+  expect(input).toHaveValue('service:"api" AND namespace:prod AND /snapshots');
+  expect(input.selectionStart).toBe(32);
+});
+
+it('pastes multiline text over the selection and preserves the rest of the query', async () => {
+  const submit = jest.fn();
+  const user = userEvent.setup();
+  render(<Editor initial={'service:"api" AND /snapshots'} onSubmit={submit} />);
+  const input = screen.getByRole<HTMLTextAreaElement>('textbox');
+  await user.click(input);
+  input.setSelectionRange(9, 12);
+  fireEvent.select(input);
+  await user.paste('gateway"\nAND namespace:"prod');
+  expect(input).toHaveValue(
+    'service:"gateway"\nAND namespace:"prod" AND /snapshots',
+  );
+  expect(input.selectionStart).toBe(37);
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it('keeps a final blank caret line in the overlay without changing pasted text', () => {
+  const query = 'service:"api"\n// comment\n';
+  render(<Editor initial={query} />);
+  expect(screen.getByRole('textbox')).toHaveValue(query);
+  expect(screen.getByTestId('lucene-comment-highlighting').textContent).toBe(
+    query + '\u200b',
+  );
+});

@@ -1,0 +1,81 @@
+import { createClient as createWebClient } from '@clickhouse/client-web';
+
+import { ClickhouseClient as BrowserClient } from '@/clickhouse/browser';
+import { ClickhouseClient as NodeClient } from '@/clickhouse/node';
+
+const options = {
+  host: 'http://localhost:8123',
+  username: 'default',
+  password: '',
+};
+
+class TestNodeClient extends NodeClient {
+  settings = jest.fn(async () => ({}));
+  protected async processClickhouseSettings() {
+    return this.settings();
+  }
+  nativeClient() {
+    return this.getClient();
+  }
+}
+class TestBrowserClient extends BrowserClient {
+  settings = jest.fn(async () => ({}));
+  constructor() {
+    super(options);
+    this.client = createWebClient({ url: options.host });
+  }
+  protected async processClickhouseSettings() {
+    return this.settings();
+  }
+  nativeClient() {
+    return this.getClient();
+  }
+}
+
+for (const [name, create] of [
+  ['node', () => new TestNodeClient(options)],
+  ['browser', () => new TestBrowserClient()],
+] as const) {
+  describe(`${name} query cancellation`, () => {
+    it('does not dispatch a query cancelled during settings discovery', async () => {
+      const client = create();
+      const dispatch = jest.fn(async () => {
+        throw new Error('unexpected network request');
+      });
+      Object.assign(client.nativeClient(), { query: dispatch });
+      let finish!: () => void;
+      const settings = new Promise<void>(resolve => {
+        finish = resolve;
+      });
+      client.settings.mockImplementation(async () => {
+        await settings;
+        return {};
+      });
+      const controller = new AbortController();
+      const result = client.query({
+        query: 'SELECT 1',
+        abort_signal: controller.signal,
+      });
+      const reason = new Error('superseded');
+      const rejected = expect(result).rejects.toBe(reason);
+      controller.abort(reason);
+      finish();
+      await rejected;
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+
+    it('does not start settings discovery for a pre-aborted request', async () => {
+      const client = create();
+      const dispatch = jest.fn();
+      Object.assign(client.nativeClient(), { query: dispatch });
+      const controller = new AbortController();
+      const reason = new Error('superseded');
+      controller.abort(reason);
+      await expect(
+        client.query({ query: 'SELECT 1', abort_signal: controller.signal }),
+      ).rejects.toBe(reason);
+      expect(client.settings).not.toHaveBeenCalled();
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+  });
+}

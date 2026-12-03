@@ -2166,6 +2166,9 @@ describe('CustomSchemaSQLSerializerV2 - text indices', () => {
       // Falls all the way through to hasToken (no text index branch)
       expect(sql).not.toContain('hasAllTokens');
       expect(sql).toBe("((hasToken(lower(Body), lower('foo'))))");
+      expect(metadata.getSkipIndices).toHaveBeenCalledWith(
+        expect.objectContaining({ includeViewTextIndices: false }),
+      );
     });
 
     it('Disabled still permits a bloom_filter tokens() index path', async () => {

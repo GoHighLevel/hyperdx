@@ -8,7 +8,7 @@ import {
   MetricsDataType,
 } from '@hyperdx/common-utils/dist/types';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 
 import { prometheusApi } from '@/api';
 import { useClickhouseClient } from '@/clickhouse';
@@ -145,6 +145,58 @@ describe('useChartConfig', () => {
           expect(windows[i].dateRange[1]).toEqual(windows[i - 1].dateRange[0]);
       }
     });
+    it.each([
+      'trace_id:550e8400-e29b-41d4-a716-446655440000',
+      'request_id:550e8400-e29b-41d4-a716-446655440000',
+      'json_payload.status:failed',
+    ])(
+      'bounds named-field histogram windows without changing the filter: %s',
+      where => {
+        const start = new Date('2026-01-01T00:00:00Z');
+        const end = new Date('2026-01-02T00:00:00Z');
+        const windows = getGranularityAlignedTimeWindows({
+          dateRange: [start, end],
+          granularity: '1 minute',
+          timestampValueExpression: 'timestamp',
+          where,
+          whereLanguage: 'lucene',
+          from: { databaseName: 'logs', tableName: 'unified' },
+          connection: 'test',
+          select: 'count()',
+        });
+        expect(windows[0].dateRange[1]).toEqual(end);
+        expect(windows.at(-1)?.dateRange[0]).toEqual(start);
+        for (const [i, window] of windows.entries()) {
+          expect(
+            window.dateRange[1].getTime() - window.dateRange[0].getTime(),
+          ).toBeLessThanOrEqual(3600000);
+          if (i)
+            expect(window.dateRange[1]).toEqual(windows[i - 1].dateRange[0]);
+        }
+      },
+    );
+
+    it.each([
+      'deployment_name:"api"',
+      'trace_id:"550e8400-e29b-41d4-a716-446655440000"',
+    ])('preserves the larger windows for an exact indexed field: %s', where => {
+      const config = {
+        dateRange: [
+          new Date('2026-01-01T00:00:00Z'),
+          new Date('2026-01-02T00:00:00Z'),
+        ] as [Date, Date],
+        granularity: '1 minute',
+        timestampValueExpression: 'timestamp',
+        whereLanguage: 'lucene' as const,
+        from: { databaseName: 'logs', tableName: 'unified' },
+        connection: 'test',
+        select: 'count()',
+      };
+      expect(getGranularityAlignedTimeWindows({ ...config, where })).toEqual(
+        getGranularityAlignedTimeWindows({ ...config, where: '' }),
+      );
+    });
+
     it('returns windows aligned to the granularity if the granularity is auto', () => {
       expect(
         getGranularityAlignedTimeWindows(
@@ -1506,6 +1558,221 @@ describe('useChartConfig', () => {
 
       return { config, mockResponse1, mockResponse2, mockResponse3 };
     };
+
+    const setupKeywordQueries = () => {
+      const config = createMockChartConfig({
+        dateRange: [
+          new Date('2025-10-01T00:00:00Z'),
+          new Date('2025-10-01T04:00:00Z'),
+        ],
+        granularity: '1 hour',
+        where: 'needle',
+        whereLanguage: 'lucene',
+      });
+      const resolveRequests: Array<
+        (response: ResponseJSON<Record<string, string | number>>) => void
+      > = [];
+      const rejectRequests: Array<(error: Error) => void> = [];
+      const requestSignals: Array<AbortSignal | undefined> = [];
+      mockClickhouseClient.queryChartConfig.mockImplementation(
+        ({ opts }) =>
+          new Promise((resolve, reject) => {
+            resolveRequests.push(resolve);
+            rejectRequests.push(reject);
+            requestSignals.push(opts?.abort_signal);
+            opts?.abort_signal?.addEventListener(
+              'abort',
+              () => reject(new Error('cancelled')),
+              { once: true },
+            );
+          }),
+      );
+      const response = (count: number) =>
+        createMockQueryResponse([
+          { 'count()': String(count), __hdx_time_bucket: String(count) },
+        ]);
+      return {
+        config,
+        resolveRequests,
+        rejectRequests,
+        requestSignals,
+        response,
+      };
+    };
+
+    it('shares analytics slots across field-search panels and drops only superseded queued work', async () => {
+      const { config, resolveRequests, response, requestSignals } =
+        setupKeywordQueries();
+      const firstConfig = { ...config, where: 'trace_id:first' };
+      const secondConfig = { ...config, where: 'trace_id:second' };
+      const options = {
+        enableQueryChunking: true,
+        enableParallelQueries: true,
+        retry: false,
+      };
+      const first = renderHook(
+        () => useQueriedChartConfig(firstConfig, options),
+        { wrapper },
+      );
+      await waitFor(() => expect(resolveRequests).toHaveLength(2));
+      const second = renderHook(
+        () => useQueriedChartConfig(secondConfig, options),
+        { wrapper },
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(resolveRequests).toHaveLength(2);
+      second.unmount();
+      expect(requestSignals.every(signal => signal && !signal.aborted)).toBe(
+        true,
+      );
+      await act(async () => {
+        resolveRequests[0](response(1));
+        resolveRequests[1](response(2));
+      });
+      await waitFor(() => expect(resolveRequests).toHaveLength(4));
+      expect(
+        mockClickhouseClient.queryChartConfig.mock.calls.every(
+          ([args]) => args.config.where === 'trace_id:first',
+        ),
+      ).toBe(true);
+      await act(async () => {
+        resolveRequests[2](response(3));
+        resolveRequests[3](response(4));
+      });
+      await waitFor(() =>
+        expect(first.result.current.data?.isComplete).toBe(true),
+      );
+      expect(first.result.current.data?.rows).toBe(4);
+      first.unmount();
+      queryClient.clear();
+    });
+
+    it('bounds keyword chart requests to two and preserves ordered partial results and exact completion', async () => {
+      const { config, resolveRequests, response } = setupKeywordQueries();
+      const { result } = renderHook(
+        () =>
+          useQueriedChartConfig(config, {
+            enableQueryChunking: true,
+            enableParallelQueries: true,
+          }),
+        { wrapper },
+      );
+
+      await waitFor(() =>
+        expect(resolveRequests.length).toBeGreaterThanOrEqual(2),
+      );
+      expect(mockClickhouseClient.queryChartConfig).toHaveBeenCalledTimes(2);
+
+      await act(async () => resolveRequests[1](response(2)));
+      expect(result.current.data).toBeUndefined();
+      await act(async () => resolveRequests[0](response(1)));
+      await waitFor(() => expect(result.current.data?.rows).toBe(2));
+      expect(result.current.data?.isComplete).toBe(false);
+      await waitFor(() =>
+        expect(mockClickhouseClient.queryChartConfig).toHaveBeenCalledTimes(4),
+      );
+
+      await act(async () => resolveRequests[2](response(3)));
+      await waitFor(() => expect(result.current.data?.rows).toBe(3));
+      expect(result.current.data?.isComplete).toBe(false);
+      await act(async () => resolveRequests[3](response(4)));
+      await waitFor(() => expect(result.current.isFetching).toBe(false));
+      expect(result.current.data?.isComplete).toBe(true);
+      expect(result.current.data?.rows).toBe(4);
+      expect(result.current.data?.data.map(row => row['count()'])).toEqual([
+        '4',
+        '3',
+        '2',
+        '1',
+      ]);
+      queryClient.clear();
+    });
+
+    it('publishes the newest keyword bucket while the older request is still pending', async () => {
+      const { config, resolveRequests, response } = setupKeywordQueries();
+      const { result, unmount } = renderHook(
+        () =>
+          useQueriedChartConfig(config, {
+            enableQueryChunking: true,
+            enableParallelQueries: true,
+          }),
+        { wrapper },
+      );
+      await waitFor(() => expect(resolveRequests).toHaveLength(2));
+      await act(async () => resolveRequests[0](response(1)));
+      await waitFor(() => expect(result.current.data?.rows).toBe(1));
+      expect(result.current.data?.isComplete).toBe(false);
+      expect(result.current.isFetching).toBe(true);
+      expect(mockClickhouseClient.queryChartConfig).toHaveBeenCalledTimes(2);
+      unmount();
+      queryClient.clear();
+    });
+
+    it('does not launch more keyword windows after cancellation', async () => {
+      const { config, resolveRequests, response } = setupKeywordQueries();
+      const queryKey = ['keyword-cancel'];
+      const { result } = renderHook(
+        () =>
+          useQueriedChartConfig(config, {
+            queryKey,
+            enableQueryChunking: true,
+            enableParallelQueries: true,
+          }),
+        { wrapper },
+      );
+      await waitFor(() => expect(resolveRequests).toHaveLength(2));
+      await act(async () => resolveRequests[0](response(1)));
+      await waitFor(() => expect(result.current.data?.rows).toBe(1));
+      await act(async () => queryClient.cancelQueries({ queryKey }));
+      expect(mockClickhouseClient.queryChartConfig).toHaveBeenCalledTimes(2);
+      expect(result.current.data?.isComplete).not.toBe(true);
+      queryClient.clear();
+    });
+
+    it('reports keyword errors without completing a partial count or starting queued windows', async () => {
+      const { config, resolveRequests, rejectRequests, response } =
+        setupKeywordQueries();
+      const { result } = renderHook(
+        () =>
+          useQueriedChartConfig(config, {
+            enableQueryChunking: true,
+            enableParallelQueries: true,
+            retry: false,
+          }),
+        { wrapper },
+      );
+      await waitFor(() => expect(resolveRequests).toHaveLength(2));
+      await act(async () => resolveRequests[0](response(1)));
+      await waitFor(() => expect(result.current.data?.rows).toBe(1));
+      await act(async () => rejectRequests[1](new Error('query failed')));
+      await waitFor(() => expect(result.current.isError).toBe(true));
+      expect(result.current.error?.message).toBe('query failed');
+      expect(result.current.data?.isComplete).not.toBe(true);
+      expect(mockClickhouseClient.queryChartConfig).toHaveBeenCalledTimes(2);
+      queryClient.clear();
+    });
+
+    it('cancels the other keyword request when one window fails', async () => {
+      const { config, resolveRequests, rejectRequests, requestSignals } =
+        setupKeywordQueries();
+      const { result } = renderHook(
+        () =>
+          useQueriedChartConfig(config, {
+            enableQueryChunking: true,
+            enableParallelQueries: true,
+            retry: false,
+          }),
+        { wrapper },
+      );
+      await waitFor(() => expect(resolveRequests).toHaveLength(2));
+      await act(async () => rejectRequests[1](new Error('query failed')));
+      await waitFor(() => expect(result.current.isError).toBe(true));
+      expect(requestSignals[0]?.aborted).toBe(true);
+      expect(mockClickhouseClient.queryChartConfig).toHaveBeenCalledTimes(2);
+      queryClient.clear();
+    });
 
     it('fetches data in parallel when enableParallelQueries is true', async () => {
       const { config, mockResponse1, mockResponse2, mockResponse3 } =

@@ -31,6 +31,7 @@ import type {
   BuilderChartConfig,
   BuilderChartConfigWithDateRange,
   MetadataMaterializedViews,
+  QuerySettings,
   TSource,
 } from '@/types';
 import { isLogSource, isTraceSource, SourceKind } from '@/types';
@@ -56,6 +57,7 @@ import {
   TextIndexColumnQueryOptions,
   TextIndexMapColumnQueryOptions,
 } from './utils';
+import { getPassthroughViewTables } from './viewTextSearch';
 
 // If filters initially are taking too long to load, decrease this number.
 // Between 1e6 - 5e6 is a good range.
@@ -303,6 +305,8 @@ export type SkipIndexMetadata = {
   typeFull: string; // e.g., 'text(tokenizer='splitByNonAlpha')'
   expression: string; // e.g., "tokens(lower(Body))"
   granularity: number;
+  /** Proven shared text-search contract, not a physical index on the view. */
+  inheritedFromView?: true;
 };
 
 export class Metadata {
@@ -875,6 +879,39 @@ export class Metadata {
     }
   }
 
+  private getFieldDiscoverySettings(
+    querySettings: QuerySettings = [],
+  ): ClickHouseSettings {
+    const base = this.getClickHouseSettings();
+    const sourceSettings = Object.fromEntries(
+      querySettings.map(({ setting, value }) => [setting, value]),
+    );
+    const settings = { ...base, ...sourceSettings };
+    const cap = (name: string, maximum: number) =>
+      String(
+        Math.min(
+          maximum,
+          ...[base[name], settings[name]]
+            .map(Number)
+            .filter(value => Number.isFinite(value) && value > 0),
+        ),
+      );
+    return {
+      ...settings,
+      max_threads: Number(cap('max_threads', 2)),
+      max_block_size: cap('max_block_size', 1024),
+      max_execution_time: Number(cap('max_execution_time', 5)),
+      // ClickHouse can reject the estimated candidate range before LIMIT runs.
+      // Keep the existing SQL-sample policy unless the source explicitly sets a hard read cap.
+      max_rows_to_read: sourceSettings.max_rows_to_read ?? '0',
+      max_bytes_to_read: cap('max_bytes_to_read', 268435456),
+      timeout_overflow_mode: 'throw',
+      read_overflow_mode: 'throw',
+      result_overflow_mode: 'throw',
+      group_by_overflow_mode: 'throw',
+    };
+  }
+
   async getMapKeys({
     databaseName,
     tableName,
@@ -886,6 +923,7 @@ export class Metadata {
     dateRange,
     timestampValueExpression,
     signal,
+    querySettings,
   }: {
     databaseName: string;
     tableName: string;
@@ -897,8 +935,19 @@ export class Metadata {
     dateRange?: [Date, Date];
     timestampValueExpression?: string;
     signal?: AbortSignal;
+    querySettings?: QuerySettings;
   }) {
     inlineNonNegativeInt(maxKeys, 'maxKeys');
+    const discoverySettings = this.getFieldDiscoverySettings(querySettings);
+    const sampleRows = Math.min(
+      50000,
+      ...[
+        this.getClickHouseSettings().max_rows_to_read,
+        discoverySettings.max_rows_to_read,
+      ]
+        .map(Number)
+        .filter(value => Number.isFinite(value) && value > 0),
+    );
 
     // Align date range to rollup granularity for consistent cache keys
     const alignedDateRange =
@@ -910,11 +959,12 @@ export class Metadata {
       dateRange && timestampValueExpression
         ? `${dateRange[0].getTime()}-${dateRange[1].getTime()}-${timestampValueExpression}`
         : '';
-    const cacheKey = metricName
+    const baseCacheKey = metricName
       ? `${connectionId}.${databaseName}.${tableName}.${column}.${metricName}.${dateRangeCacheSuffix}.keys`
       : metadataMVs && alignedDateRange
         ? `${connectionId}.${databaseName}.${tableName}.${column}.${alignedDateRange[0].getTime()}.${alignedDateRange[1].getTime()}.keys`
         : `${connectionId}.${databaseName}.${tableName}.${column}.${dateRangeCacheSuffix}.keys`;
+    const cacheKey = `${baseCacheKey}.${objectHash({ discoverySettings, maxKeys, sampleRows })}.discovery-v1`;
     const cachedKeys = this.cache.get<string[]>(cacheKey);
 
     if (cachedKeys != null) {
@@ -952,7 +1002,8 @@ export class Metadata {
             query: sql.sql,
             query_params: sql.params,
             connectionId,
-            clickhouse_settings: this.getClickHouseSettings(),
+            clickhouse_settings: discoverySettings,
+            abort_signal: signal,
           })
           .then(r => r.json<{ key: string }>())
           .then(d => d.data.map(r => r.key).filter(Boolean));
@@ -965,7 +1016,7 @@ export class Metadata {
           'getMapKeys rollup query failed for key text index query',
           e,
         );
-        return [];
+        throw e;
       }
     } else if (textIndexInfo?.kv?.indexName && canQueryMergeTreeTextIndex) {
       const partsFilter = await this.partsOverlapFilter({
@@ -988,7 +1039,8 @@ export class Metadata {
             query: sql.sql,
             query_params: sql.params,
             connectionId,
-            clickhouse_settings: this.getClickHouseSettings(),
+            clickhouse_settings: discoverySettings,
+            abort_signal: signal,
           })
           .then(r => r.json<{ key: string }>())
           .then(d => d.data.map(r => r.key).filter(Boolean));
@@ -1001,14 +1053,14 @@ export class Metadata {
           'getMapKeys rollup query failed for kv text index query',
           e,
         );
-        return [];
+        throw e;
       }
     }
 
     // Rollup path: query the key rollup table filtered by ColumnIdentifier and date range
     if (metadataMVs && alignedDateRange) {
       const rollupKeys = await this.cache.getOrFetch<string[]>(
-        cacheKey,
+        `${cacheKey}.rollup`,
         async () => {
           try {
             const startExpr = renderStartOfBucketExpr(
@@ -1048,24 +1100,22 @@ export class Metadata {
                 query: sql.sql,
                 query_params: sql.params,
                 connectionId,
-                clickhouse_settings: {
-                  ...this.getClickHouseSettings(),
-                  timeout_overflow_mode: 'break',
-                  max_execution_time: 15,
-                  max_rows_to_read: '0',
-                },
+                clickhouse_settings: discoverySettings,
                 abort_signal: signal,
               })
               .then(res => res.json<{ Key: string }>())
               .then(d => d.data.map(row => row.Key).filter(k => k));
           } catch (e) {
             console.warn('getMapKeys rollup query failed', e);
-            return [];
+            throw e;
           }
         },
       );
 
-      if (rollupKeys.length > 0) return rollupKeys;
+      if (rollupKeys.length > 0) {
+        this.cache.set(cacheKey, rollupKeys);
+        return rollupKeys;
+      }
     }
 
     // Original path: scan main table
@@ -1124,9 +1174,7 @@ export class Metadata {
           }}, 'keys') AS keys
           FROM ${tableExpr({ database: databaseName, table: tableName })} ${where}
           LIMIT ${{
-            Int32: this.getClickHouseSettings().max_rows_to_read
-              ? Number(this.getClickHouseSettings().max_rows_to_read)
-              : DEFAULT_METADATA_MAX_ROWS_TO_READ,
+            Int32: sampleRows,
           }}
         )
         SELECT groupUniqArrayArray(${{ UNSAFE_RAW_SQL: inlineNonNegativeInt(maxKeys, 'maxKeys') }})(keys) as keysArr
@@ -1139,9 +1187,7 @@ export class Metadata {
           }}, 'keys') AS keysArr
           FROM ${tableExpr({ database: databaseName, table: tableName })} ${where}
           LIMIT ${{
-            Int32: this.getClickHouseSettings().max_rows_to_read
-              ? Number(this.getClickHouseSettings().max_rows_to_read)
-              : DEFAULT_METADATA_MAX_ROWS_TO_READ,
+            Int32: sampleRows,
           }}
         )
         SELECT DISTINCT lowCardinalityKeys(arrayJoin(keysArr)) as key
@@ -1158,14 +1204,7 @@ export class Metadata {
           query: sql.sql,
           query_params: sql.params,
           connectionId,
-          clickhouse_settings: {
-            ...this.getClickHouseSettings(),
-            // Max 15 seconds to get keys
-            timeout_overflow_mode: 'break',
-            max_execution_time: 15,
-            // Set the value to 0 (unlimited) so that the LIMIT is used instead
-            max_rows_to_read: '0',
-          },
+          clickhouse_settings: discoverySettings,
           abort_signal: signal,
         })
         .then(res => res.json<{ keysArr?: string[]; key?: string }>())
@@ -1675,9 +1714,11 @@ export class Metadata {
     metadataMVs,
     dateRange,
     timestampValueExpression,
+    querySettings,
   }: TableConnection & {
     dateRange?: [Date, Date];
     timestampValueExpression?: string;
+    querySettings?: QuerySettings;
   }) {
     const fields: Field[] = [];
     const columns = await this.getColumns({
@@ -1699,52 +1740,52 @@ export class Metadata {
     const mapColumns =
       filterColumnMetaByType(columns, [JSDataType.Map, JSDataType.JSON]) ?? [];
 
-    await Promise.all(
-      mapColumns.map(async column => {
-        if (convertCHDataTypeToJSType(column.type) === JSDataType.JSON) {
-          const paths = await this.getJSONKeys({
-            databaseName,
-            tableName,
-            column: column.name,
-            connectionId,
-            metricName,
-            dateRange,
-            timestampValueExpression,
-          });
-
-          for (const path of paths) {
-            fields.push({
-              path: [column.name, path.key],
-              type: path.chType,
-              jsType: convertCHDataTypeToJSType(path.chType),
-            });
-          }
-          return;
-        }
-
-        const keys = await this.getMapKeys({
+    // Serialize dynamic-column scans so two large maps do not compete for memory.
+    for (const column of mapColumns) {
+      if (convertCHDataTypeToJSType(column.type) === JSDataType.JSON) {
+        const paths = await this.getJSONKeys({
           databaseName,
           tableName,
           column: column.name,
           connectionId,
           metricName,
-          metadataMVs,
           dateRange,
           timestampValueExpression,
         });
 
-        const match = column.type.match(/Map\(.+,\s*(.+)\)/);
-        const chType = match?.[1] ?? 'String'; // default to string ?
-
-        for (const key of keys) {
+        for (const path of paths) {
           fields.push({
-            path: [column.name, key],
-            type: chType,
-            jsType: convertCHDataTypeToJSType(chType),
+            path: [column.name, path.key],
+            type: path.chType,
+            jsType: convertCHDataTypeToJSType(path.chType),
           });
         }
-      }),
-    );
+        continue;
+      }
+
+      const keys = await this.getMapKeys({
+        databaseName,
+        tableName,
+        column: column.name,
+        connectionId,
+        metricName,
+        metadataMVs,
+        querySettings,
+        dateRange,
+        timestampValueExpression,
+      });
+
+      const match = column.type.match(/Map\(.+,\s*(.+)\)/);
+      const chType = match?.[1] ?? 'String'; // default to string ?
+
+      for (const key of keys) {
+        fields.push({
+          path: [column.name, key],
+          type: chType,
+          jsType: convertCHDataTypeToJSType(chType),
+        });
+      }
+    }
 
     return fields;
   }
@@ -2015,13 +2056,16 @@ export class Metadata {
     databaseName,
     tableName,
     connectionId,
+    includeViewTextIndices = false,
   }: {
     databaseName: string;
     tableName: string;
     connectionId: string;
+    /** Search-only metadata: inherited indexes cannot serve dictionary reads on a view. */
+    includeViewTextIndices?: boolean;
   }): Promise<SkipIndexMetadata[]> {
     return this.cache.getOrFetch<SkipIndexMetadata[]>(
-      `${connectionId}.${databaseName}.${tableName}.skipIndices`,
+      `${connectionId}.${databaseName}.${tableName}.skipIndices${includeViewTextIndices ? '.viewTextSearch' : ''}`,
       async () => {
         const tableMetadata = await this.queryTableMetadata({
           cache: this.cache,
@@ -2029,6 +2073,15 @@ export class Metadata {
           table: tableName,
           connectionId,
         });
+
+        if (includeViewTextIndices && tableMetadata?.engine === 'View') {
+          return this.getViewTextSearchIndices({
+            databaseName,
+            tableName,
+            connectionId,
+            selectQuery: tableMetadata.as_select,
+          });
+        }
 
         let database = databaseName;
         let table = tableName;
@@ -2071,6 +2124,98 @@ export class Metadata {
         }
       },
     );
+  }
+
+  private async getViewTextSearchIndices({
+    databaseName,
+    tableName,
+    connectionId,
+    selectQuery,
+  }: {
+    databaseName: string;
+    tableName: string;
+    connectionId: string;
+    selectQuery: string;
+  }): Promise<SkipIndexMetadata[]> {
+    const view = getPassthroughViewTables(selectQuery);
+    if (!view) return [];
+
+    const columns = await this.getColumns({
+      databaseName,
+      tableName,
+      connectionId,
+    });
+    // A CREATE VIEW column list can rename/reorder the output independently
+    // of the SELECT projection. Do not infer lineage from SELECT alone.
+    if (
+      JSON.stringify(columns.map(column => column.name)) !==
+      JSON.stringify(view.columns)
+    )
+      return [];
+
+    const branches = await Promise.all(
+      view.tables.map(async reference => {
+        const source = {
+          databaseName: reference.database ?? databaseName,
+          tableName: reference.table,
+          connectionId,
+        };
+        const table = await this.queryTableMetadata({
+          database: source.databaseName,
+          table: source.tableName,
+          connectionId,
+          cache: this.cache,
+        });
+        // Only one level of static MergeTree leaves is supported. This also
+        // prevents view cycles and avoids assuming uniform distributed shards.
+        if (!table?.engine.endsWith('MergeTree')) return [];
+        const sourceColumns = await this.getColumns(source);
+        const sourceTypes = new Map(
+          sourceColumns.map(column => [column.name, column.type]),
+        );
+        if (
+          columns.some(column => sourceTypes.get(column.name) !== column.type)
+        )
+          return [];
+        return this.getSkipIndices(source);
+      }),
+    );
+
+    const indexedColumn = (expression: string) => {
+      // Preserve whitespace inside quoted identifiers: `raw_ log` is a
+      // different column from raw_log, even though both can hold text.
+      const name =
+        /^lower\s*\(\s*([A-Za-z_][A-Za-z0-9_]*|`[A-Za-z_][A-Za-z0-9_]*`|"[A-Za-z_][A-Za-z0-9_]*")\s*\)$/.exec(
+          expression.trim(),
+        )?.[1];
+      return name == null ? undefined : unquoteIdentifier(name);
+    };
+    const hasSupportedTokenizer = (index: SkipIndexMetadata) =>
+      index.type === 'text' &&
+      index.typeFull.replace(/[\s']+/g, '') ===
+        'text(tokenizer=splitByNonAlpha)';
+
+    return (branches[0] ?? [])
+      .filter(index => {
+        if (!hasSupportedTokenizer(index)) return false;
+        const columnName = indexedColumn(index.expression);
+        // Inherit only the lowercase String contract used by implicit searches.
+        // Direct/case-sensitive and preprocessed indexes keep their existing path.
+        if (
+          !columns.some(
+            column => column.type === 'String' && columnName === column.name,
+          )
+        )
+          return false;
+        return branches.every(indices =>
+          indices.some(
+            candidate =>
+              hasSupportedTokenizer(candidate) &&
+              indexedColumn(candidate.expression) === columnName,
+          ),
+        );
+      })
+      .map(index => ({ ...index, inheritedFromView: true }));
   }
 
   /**
