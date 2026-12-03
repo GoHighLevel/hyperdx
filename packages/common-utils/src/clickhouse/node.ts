@@ -49,7 +49,12 @@ export class ClickhouseClient extends BaseClickhouseClient {
   }: QueryInputs<Format>): Promise<BaseResultSet<ReadableStream, Format>> {
     this.logQuery(query, query_params);
 
-    let clickhouseSettings: ClickHouseSettings | undefined;
+    // Bootstrap queries skip discovery but must still disable inherited caching on recovery.
+    let clickhouseSettings: ClickHouseSettings | undefined =
+      shouldSkipApplySettings &&
+      externalClickhouseSettings?.use_query_cache === 0
+        ? { use_query_cache: 0 }
+        : undefined;
     // If this is the settings query, we must not process the clickhouse settings, or else we will infinitely recurse
     if (!shouldSkipApplySettings) {
       const neutralSettings = await this.processClickhouseSettings({
