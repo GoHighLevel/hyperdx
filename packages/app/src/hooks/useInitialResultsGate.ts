@@ -24,11 +24,13 @@ export function useNotifyInitialResultsReady(
   data: { data: unknown[] } | null | undefined,
   {
     isFetching,
+    hasNextPage,
     isPlaceholderData,
     isError,
     onReady,
   }: {
     isFetching: boolean;
+    hasNextPage: boolean;
     isPlaceholderData: boolean;
     isError: boolean;
     onReady?: () => void;
@@ -39,8 +41,8 @@ export function useNotifyInitialResultsReady(
       data &&
       !isPlaceholderData &&
       !isError &&
-      (data.data.length > 0 || !isFetching)
+      (data.data.length > 0 || (!isFetching && !hasNextPage))
     )
       onReady?.();
-  }, [data, isFetching, isPlaceholderData, isError, onReady]);
+  }, [data, isFetching, hasNextPage, isPlaceholderData, isError, onReady]);
 }
