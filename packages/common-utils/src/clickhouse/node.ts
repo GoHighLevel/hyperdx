@@ -70,6 +70,9 @@ export class ClickhouseClient extends BaseClickhouseClient {
     }
 
     // TODO: Custom error handling
+    // Settings discovery can outlive the observer that requested this query.
+    if (abort_signal?.aborted) throw abort_signal.reason;
+
     // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- client library type mismatch
     return this.getClient().query({
       query,

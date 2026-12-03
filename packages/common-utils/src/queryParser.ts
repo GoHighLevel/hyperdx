@@ -1554,6 +1554,8 @@ export class CustomSchemaSQLSerializerV2 extends SQLSerializer {
         databaseName,
         tableName,
         connectionId,
+        includeViewTextIndices:
+          this.useTextIndexForImplicitColumn !== UseTextIndex.Disabled,
       })
       .catch(error => {
         console.error('Error fetching skip indices:', error);
@@ -1683,11 +1685,14 @@ export class CustomSchemaSQLSerializerV2 extends SQLSerializer {
         //   - disabled: skip the text-index branch entirely
         let useHasAllTokens = false;
         let textIndexHasLower = false;
+        let textIndexFromView = false;
         if (this.useTextIndexForImplicitColumn === UseTextIndex.Enabled) {
           useHasAllTokens = true;
           const textIndexResult = await this.findTextIndex(column);
           if (textIndexResult) {
             textIndexHasLower = textIndexResult.indexHasLower;
+            textIndexFromView =
+              textIndexResult.index.inheritedFromView === true;
           }
         } else if (this.useTextIndexForImplicitColumn === UseTextIndex.Auto) {
           // Note: We check that enable_full_text_index = 1, otherwise hasAllTokens() errors
@@ -1704,6 +1709,8 @@ export class CustomSchemaSQLSerializerV2 extends SQLSerializer {
             if (tokenizer?.type === 'splitByNonAlpha') {
               useHasAllTokens = true;
               textIndexHasLower = textIndexResult.indexHasLower;
+              textIndexFromView =
+                textIndexResult.index.inheritedFromView === true;
             }
           }
         }
@@ -1720,19 +1727,26 @@ export class CustomSchemaSQLSerializerV2 extends SQLSerializer {
 
           // Batch tokens to avoid exceeding hasAllTokens limit (64)
           const tokenBatches = chunk(tokens, HAS_ALL_TOKENS_CHUNK_SIZE);
-          const hasAllTokensExpressions = tokenBatches.map(batch =>
-            textIndexHasLower
+          // View token searches intentionally let the proven tokenizer handle
+          // punctuation such as /snapshots, avoiding a raw-text LIKE scan.
+          // Keep phrase verification, wildcards and oversized token batches on
+          // their existing paths.
+          const tokenOnlyTerm =
+            textIndexFromView && !/\s/.test(term) && tokenBatches.length === 1;
+          const hasAllTokensExpressions = tokenBatches.map(batch => {
+            const needle = tokenOnlyTerm ? term : batch.join(' ');
+            return textIndexHasLower
               ? SqlString.format(`hasAllTokens(?, lower(?))`, [
                   SqlString.raw(hasAllTokensColumn),
-                  batch.join(' '),
+                  needle,
                 ])
               : SqlString.format(`hasAllTokens(?, ?)`, [
                   SqlString.raw(hasAllTokensColumn),
-                  batch.join(' '),
-                ]),
-          );
+                  needle,
+                ]);
+          });
 
-          if (hasSeparators || tokenBatches.length > 1) {
+          if ((hasSeparators && !tokenOnlyTerm) || tokenBatches.length > 1) {
             // Multi-token, or term containing token separators: hasAllTokens(..., 'foo bar') AND lower(...) LIKE '%foo bar%'
             return `(${isNegatedField ? 'NOT (' : ''}${[
               ...hasAllTokensExpressions,

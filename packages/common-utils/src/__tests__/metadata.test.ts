@@ -9,7 +9,13 @@ import {
 import * as renderChartConfigModule from '@/core/renderChartConfig';
 import { timeFilterExpr } from '@/core/renderChartConfig';
 import { isBuilderChartConfig } from '@/guards';
-import { BuilderChartConfigWithDateRange, SourceKind, TSource } from '@/types';
+import { CustomSchemaSQLSerializerV2, SearchQueryBuilder } from '@/queryParser';
+import {
+  BuilderChartConfigWithDateRange,
+  SourceKind,
+  TSource,
+  UseTextIndex,
+} from '@/types';
 
 // Mock ClickhouseClient
 const mockClickhouseClient = {
@@ -447,6 +453,243 @@ describe('Metadata', () => {
   describe('getSkipIndices', () => {
     beforeEach(() => {
       mockCache.getOrFetch.mockImplementation((key, queryFn) => queryFn());
+    });
+
+    describe('view text search discovery', () => {
+      const options = {
+        databaseName: 'test_db',
+        tableName: 'unified',
+        connectionId: 'test_connection',
+        includeViewTextIndices: true,
+      };
+      const columns = [
+        { name: 'timestamp', type: 'DateTime64(9)' },
+        { name: 'raw_log', type: 'String' },
+      ];
+      const textIndex = {
+        name: 'idx_raw_log_text',
+        type: 'text',
+        typeFull: 'text(tokenizer = splitByNonAlpha)',
+        expression: 'lower(raw_log)',
+        granularity: 100000000,
+      };
+
+      function mockView(
+        secondIndices = [textIndex],
+        viewColumns = columns,
+        secondColumns = columns,
+      ) {
+        (mockClickhouseClient.query as jest.Mock).mockImplementation(
+          async ({ query, query_params }) => {
+            const values = Object.values(query_params ?? {});
+            let data: unknown[] = [];
+            if (query.includes('system.tables')) {
+              data = values.includes('unified')
+                ? [
+                    {
+                      engine: 'View',
+                      as_select:
+                        'SELECT timestamp, raw_log FROM test_db.a UNION ALL SELECT timestamp, raw_log FROM test_db.b',
+                    },
+                  ]
+                : [{ engine: 'MergeTree' }];
+            } else if (query.includes('system.data_skipping_indices')) {
+              data = values.includes('a')
+                ? [textIndex]
+                : values.includes('b')
+                  ? secondIndices
+                  : [];
+            } else if (query.startsWith('DESCRIBE')) {
+              data = values.includes('unified')
+                ? viewColumns
+                : values.includes('b')
+                  ? secondColumns
+                  : columns;
+            }
+            return { json: async () => ({ data }) };
+          },
+        );
+      }
+
+      it('discovers compatible lowercase indexes without requiring matching index names', async () => {
+        mockView([{ ...textIndex, name: 'other_index_name' }]);
+        expect(await metadata.getSkipIndices(options)).toEqual([
+          { ...textIndex, inheritedFromView: true },
+        ]);
+      });
+
+      it.each(
+        [
+          [],
+          [{ ...textIndex, expression: 'raw_log' }],
+          [{ ...textIndex, expression: 'lower("raw_ log")' }],
+          [{ ...textIndex, typeFull: 'text(tokenizer = ngrams(3))' }],
+          [
+            {
+              ...textIndex,
+              typeFull:
+                'text(tokenizer = splitByNonAlpha, preprocessor = lower(raw_log))',
+            },
+          ],
+        ].map(indices => ({ indices })),
+      )(
+        'does not infer compatibility for missing or different branch indexes: $indices',
+        async ({ indices }) => {
+          mockView(indices);
+          expect(await metadata.getSkipIndices(options)).toEqual([]);
+        },
+      );
+
+      it('rejects renamed output columns declared by the view schema', async () => {
+        mockView(
+          [textIndex],
+          [columns[0], { name: 'message', type: 'String' }],
+        );
+        expect(await metadata.getSkipIndices(options)).toEqual([]);
+      });
+
+      it('rejects implicit conversions across branch column types', async () => {
+        mockView([textIndex], columns, [
+          columns[0],
+          { name: 'raw_log', type: 'FixedString(32)' },
+        ]);
+        expect(await metadata.getSkipIndices(options)).toEqual([]);
+      });
+
+      it('allows extra or reordered leaf columns outside the explicit view projection', async () => {
+        mockView([textIndex], columns, [
+          { name: 'other_column', type: 'String' },
+          columns[1],
+          columns[0],
+        ]);
+        expect(await metadata.getSkipIndices(options)).toEqual([
+          { ...textIndex, inheritedFromView: true },
+        ]);
+      });
+
+      it('does not expose virtual view indexes to dictionary or other metadata consumers', async () => {
+        mockView();
+        expect(
+          await metadata.getSkipIndices({
+            ...options,
+            includeViewTextIndices: false,
+          }),
+        ).toEqual([]);
+      });
+
+      it('uses a separate cached result for view-search discovery', async () => {
+        mockView();
+        const cached = new Metadata(mockClickhouseClient, new MetadataCache());
+        expect(
+          await cached.getSkipIndices({
+            ...options,
+            includeViewTextIndices: false,
+          }),
+        ).toEqual([]);
+        expect(await cached.getSkipIndices(options)).toEqual([
+          { ...textIndex, inheritedFromView: true },
+        ]);
+        const calls = (mockClickhouseClient.query as jest.Mock).mock.calls
+          .length;
+        expect(await cached.getSkipIndices(options)).toEqual([
+          { ...textIndex, inheritedFromView: true },
+        ]);
+        expect(mockClickhouseClient.query).toHaveBeenCalledTimes(calls);
+      });
+
+      it.each([UseTextIndex.Auto, UseTextIndex.Enabled])(
+        'preserves lowercase token, phrase, negation and wildcard searches in %s mode',
+        async mode => {
+          mockView();
+          jest.spyOn(metadata, 'getSetting').mockResolvedValue('1');
+          const serializer = new CustomSchemaSQLSerializerV2({
+            metadata,
+            databaseName: options.databaseName,
+            tableName: options.tableName,
+            connectionId: options.connectionId,
+            implicitColumnExpression: 'raw_log',
+            useTextIndexForImplicitColumn: mode,
+          });
+
+          expect(
+            await new SearchQueryBuilder('MiXeD', serializer).build(),
+          ).toBe("((hasAllTokens(lower(raw_log), lower('MiXeD'))))");
+          expect(
+            await new SearchQueryBuilder('-MiXeD', serializer).build(),
+          ).toBe("((NOT hasAllTokens(lower(raw_log), lower('MiXeD'))))");
+          const phrase = await new SearchQueryBuilder(
+            '"MiXeD Words"',
+            serializer,
+          ).build();
+          expect(phrase).toContain(
+            "hasAllTokens(lower(raw_log), lower('MiXeD Words'))",
+          );
+          expect(phrase).toContain(
+            "lower(raw_log) LIKE lower('%MiXeD Words%')",
+          );
+          const wildcard = await new SearchQueryBuilder(
+            'MiXeD*',
+            serializer,
+          ).build();
+          expect(wildcard).toContain("LIKE lower('MiXeD%')");
+          expect(wildcard).not.toContain('hasAllTokens');
+        },
+      );
+
+      it('keeps missing branch metadata on the existing case-insensitive path in Auto mode', async () => {
+        mockView([]);
+        jest.spyOn(metadata, 'getSetting').mockResolvedValue('1');
+        const serializer = new CustomSchemaSQLSerializerV2({
+          metadata,
+          databaseName: options.databaseName,
+          tableName: options.tableName,
+          connectionId: options.connectionId,
+          implicitColumnExpression: 'raw_log',
+          useTextIndexForImplicitColumn: UseTextIndex.Auto,
+        });
+        expect(await new SearchQueryBuilder('MiXeD', serializer).build()).toBe(
+          "((hasToken(lower(raw_log), lower('MiXeD'))))",
+        );
+      });
+
+      it('combines a deployment filter with an indexed slash-prefixed path search', async () => {
+        mockView();
+        jest.spyOn(metadata, 'getSetting').mockResolvedValue('1');
+        jest
+          .spyOn(metadata, 'getColumn')
+          .mockImplementation(async ({ column }) => ({
+            name: column,
+            type:
+              column === 'deployment_name'
+                ? 'LowCardinality(String)'
+                : 'String',
+            codec_expression: '',
+            comment: '',
+            default_expression: '',
+            default_type: '',
+            ttl_expression: '',
+          }));
+        const serializer = new CustomSchemaSQLSerializerV2({
+          metadata,
+          databaseName: options.databaseName,
+          tableName: options.tableName,
+          connectionId: options.connectionId,
+          implicitColumnExpression: 'raw_log',
+        });
+        const sql = await new SearchQueryBuilder(
+          'deployment_name:"appengine-api" AND "/snapshots"',
+          serializer,
+        ).build();
+        expect(sql).toContain(
+          "hasAllTokens(lower(raw_log), lower('/snapshots'))",
+        );
+        expect(sql).not.toContain('LIKE');
+        expect(sql).toContain('appengine-api');
+        // Preserve the full generated filter as an observable SQL contract.
+        expect(sql).toMatchInlineSnapshot(
+          `"((deployment_name = 'appengine-api') AND (hasAllTokens(lower(raw_log), lower('/snapshots'))))"`,
+        );
+      });
     });
 
     it('should query via cluster() for Distributed table skip indices', async () => {
@@ -2200,6 +2443,189 @@ describe('Metadata', () => {
       });
     });
 
+    it.each(['key', 'kv'] as const)(
+      'does not turn a %s index failure into cached empty fields',
+      async kind => {
+        const md = buildMetadata();
+        jest.spyOn(md, 'getServerVersion').mockResolvedValue([26, 6, 0, 0]);
+        jest.spyOn(md, 'getMapColumnTextIndexes').mockResolvedValue(
+          new Map([
+            [
+              'labels',
+              kind === 'key'
+                ? { key: { indexName: 'idx_labels', mapColumn: 'labels' } }
+                : {
+                    kv: {
+                      indexName: 'idx_labels',
+                      mapColumn: 'labels',
+                      columnName: 'labels_items',
+                      separator: '=',
+                      useHasAny: true,
+                    },
+                  },
+            ],
+          ]),
+        );
+        const failure = new Error('memory limit exceeded');
+        jest
+          .mocked(mockClickhouseClient.query)
+          .mockRejectedValueOnce(failure)
+          .mockResolvedValue({
+            json: async () => ({ data: [{ key: 'namespace' }] }),
+          } as Awaited<ReturnType<ClickhouseClient['query']>>);
+        const args = {
+          databaseName: 'otel',
+          tableName: 'logs',
+          column: 'labels',
+          connectionId: 'conn-1',
+        };
+        await expect(md.getMapKeys(args)).rejects.toBe(failure);
+        await expect(md.getMapKeys(args)).resolves.toEqual(['namespace']);
+        expect(mockClickhouseClient.query).toHaveBeenCalledTimes(2);
+      },
+    );
+
+    it('uses source memory per request and bounds fallback discovery without changing shared settings', async () => {
+      const md = buildMetadata();
+      jest.spyOn(md, 'getColumn').mockResolvedValue(lowCardinalityMapColumn);
+      jest.mocked(mockClickhouseClient.query).mockResolvedValue({
+        json: async () => ({ data: [{ key: 'namespace' }] }),
+      } as Awaited<ReturnType<ClickhouseClient['query']>>);
+      const args = {
+        databaseName: 'otel',
+        tableName: 'logs',
+        column: 'labels',
+        connectionId: 'conn-1',
+      };
+      await expect(
+        md.getMapKeys({
+          ...args,
+          querySettings: [
+            { setting: 'max_memory_usage', value: '8589934592' },
+            { setting: 'max_threads', value: '40' },
+            { setting: 'max_block_size', value: '65536' },
+            { setting: 'max_bytes_to_read', value: '1099511627776' },
+          ],
+        }),
+      ).resolves.toEqual(['namespace']);
+      expect(mockClickhouseClient.query).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          clickhouse_settings: expect.objectContaining({
+            max_memory_usage: '8589934592',
+            max_threads: 2,
+            max_block_size: '1024',
+            max_execution_time: 5,
+            max_rows_to_read: '0',
+            max_bytes_to_read: '268435456',
+            timeout_overflow_mode: 'throw',
+            read_overflow_mode: 'throw',
+          }),
+        }),
+      );
+      expect(
+        Object.values(
+          jest.mocked(mockClickhouseClient.query).mock.calls.at(-1)![0]
+            .query_params!,
+        ),
+      ).toContain(50000);
+      expect(md.getClickHouseSettings()).toEqual({});
+      await md.getMapKeys({
+        ...args,
+        querySettings: [{ setting: 'max_memory_usage', value: '4294967296' }],
+      });
+      expect(mockClickhouseClient.query).toHaveBeenCalledTimes(2);
+      expect(mockClickhouseClient.query).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          clickhouse_settings: expect.objectContaining({
+            max_memory_usage: '4294967296',
+          }),
+        }),
+      );
+    });
+
+    it('uses the metadata row preference as a sample limit rather than an early read-estimate guard', async () => {
+      const md = buildMetadata();
+      md.setClickHouseSettings({ max_rows_to_read: '100' });
+      jest.spyOn(md, 'getColumn').mockResolvedValue(lowCardinalityMapColumn);
+      jest.mocked(mockClickhouseClient.query).mockResolvedValue({
+        json: async () => ({ data: [{ key: 'namespace' }] }),
+      } as Awaited<ReturnType<ClickhouseClient['query']>>);
+      const args = {
+        databaseName: 'otel',
+        tableName: 'logs',
+        column: 'labels',
+        connectionId: 'conn-1',
+      };
+      await md.getMapKeys(args);
+      expect(mockClickhouseClient.query).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          clickhouse_settings: expect.objectContaining({
+            max_rows_to_read: '0',
+          }),
+        }),
+      );
+      expect(
+        Object.values(
+          jest.mocked(mockClickhouseClient.query).mock.calls.at(-1)![0]
+            .query_params!,
+        ),
+      ).toContain(100);
+      md.setClickHouseSettings({ max_rows_to_read: '200' });
+      await md.getMapKeys(args);
+      expect(mockClickhouseClient.query).toHaveBeenCalledTimes(2);
+      expect(
+        Object.values(
+          jest.mocked(mockClickhouseClient.query).mock.calls.at(-1)![0]
+            .query_params!,
+        ),
+      ).toContain(200);
+    });
+
+    it('respects smaller source budgets and does not cache failed discovery as no fields', async () => {
+      const md = buildMetadata();
+      jest.spyOn(md, 'getColumn').mockResolvedValue(lowCardinalityMapColumn);
+      const failure = new Error('memory limit exceeded');
+      jest
+        .mocked(mockClickhouseClient.query)
+        .mockRejectedValueOnce(failure)
+        .mockResolvedValue({
+          json: async () => ({ data: [{ key: 'namespace' }] }),
+        } as Awaited<ReturnType<ClickhouseClient['query']>>);
+      const args = {
+        databaseName: 'otel',
+        tableName: 'logs',
+        column: 'labels',
+        connectionId: 'conn-1',
+        querySettings: [
+          { setting: 'max_threads', value: '1' },
+          { setting: 'max_block_size', value: '64' },
+          { setting: 'max_execution_time', value: '2' },
+          { setting: 'max_rows_to_read', value: '10000' },
+          { setting: 'max_bytes_to_read', value: '1048576' },
+          { setting: 'max_memory_usage', value: '536870912' },
+        ],
+      };
+      await expect(md.getMapKeys(args)).rejects.toBe(failure);
+      await expect(md.getMapKeys(args)).resolves.toEqual(['namespace']);
+      expect(mockClickhouseClient.query).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          clickhouse_settings: expect.objectContaining({
+            max_threads: 1,
+            max_block_size: '64',
+            max_execution_time: 2,
+            max_rows_to_read: '10000',
+            max_bytes_to_read: '1048576',
+            max_memory_usage: '536870912',
+          }),
+        }),
+      );
+      const params = jest
+        .mocked(mockClickhouseClient.query)
+        .mock.calls.at(-1)![0].query_params!;
+      expect(Object.values(params)).toContain(10000);
+      expect(mockClickhouseClient.query).toHaveBeenCalledTimes(2);
+    });
+
     it('emits a sampledKeys SQL with no time-filter or source-filter clause when neither is provided', async () => {
       const md = buildMetadata();
 
@@ -2422,6 +2848,44 @@ describe('Metadata', () => {
     afterEach(() => {
       jest.restoreAllMocks();
       (mockClickhouseClient.query as jest.Mock).mockReset();
+    });
+
+    it('does not cache a failed rollup as an empty field list', async () => {
+      const md = buildMetadata();
+      jest.spyOn(md, 'getMapColumnTextIndexes').mockResolvedValue(new Map());
+      const failure = new Error('memory limit exceeded');
+      jest
+        .mocked(mockClickhouseClient.query)
+        .mockRejectedValueOnce(failure)
+        .mockResolvedValue({
+          json: async () => ({ data: [{ Key: 'namespace' }] }),
+        } as Awaited<ReturnType<ClickhouseClient['query']>>);
+      await expect(md.getMapKeys(baseArgs)).rejects.toBe(failure);
+      await expect(md.getMapKeys(baseArgs)).resolves.toEqual(['namespace']);
+    });
+
+    it('falls back to sampled keys after a genuinely empty rollup', async () => {
+      const md = buildMetadata();
+      jest.spyOn(md, 'getMapColumnTextIndexes').mockResolvedValue(new Map());
+      jest.spyOn(md, 'getColumn').mockResolvedValue({
+        name: 'LogAttributes',
+        type: 'Map(LowCardinality(String), String)',
+        codec_expression: '',
+        comment: '',
+        default_expression: '',
+        default_type: '',
+        ttl_expression: '',
+      });
+      jest
+        .mocked(mockClickhouseClient.query)
+        .mockResolvedValueOnce({
+          json: async () => ({ data: [] }),
+        } as unknown as Awaited<ReturnType<ClickhouseClient['query']>>)
+        .mockResolvedValueOnce({
+          json: async () => ({ data: [{ key: 'namespace' }] }),
+        } as Awaited<ReturnType<ClickhouseClient['query']>>);
+      await expect(md.getMapKeys(baseArgs)).resolves.toEqual(['namespace']);
+      expect(mockClickhouseClient.query).toHaveBeenCalledTimes(2);
     });
 
     it('queries the key rollup table when metadataMVs is configured and no text index exists', async () => {
@@ -2715,6 +3179,62 @@ describe('Metadata', () => {
   describe('getAllFields', () => {
     beforeEach(() => {
       jest.clearAllMocks();
+    });
+
+    it('discovers map columns one at a time and forwards source settings', async () => {
+      const md = new Metadata(mockClickhouseClient, new MetadataCache());
+      jest.spyOn(md, 'getColumns').mockResolvedValue([
+        {
+          name: 'labels',
+          type: 'Map(String, String)',
+          codec_expression: '',
+          comment: '',
+          default_expression: '',
+          default_type: '',
+          ttl_expression: '',
+        },
+        {
+          name: 'json_payload',
+          type: 'Map(String, String)',
+          codec_expression: '',
+          comment: '',
+          default_expression: '',
+          default_type: '',
+          ttl_expression: '',
+        },
+      ]);
+      let resolveFirst!: (keys: string[]) => void;
+      const first = new Promise<string[]>(resolve => {
+        resolveFirst = resolve;
+      });
+      const getMapKeys = jest
+        .spyOn(md, 'getMapKeys')
+        .mockReturnValueOnce(first)
+        .mockResolvedValue(['status']);
+      const querySettings = [
+        { setting: 'max_memory_usage', value: '8589934592' },
+      ];
+      const pending = md.getAllFields({
+        databaseName: 'prod',
+        tableName: 'logs',
+        connectionId: 'conn',
+        querySettings,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(getMapKeys).toHaveBeenCalledTimes(1);
+      resolveFirst(['namespace']);
+      const fields = await pending;
+      expect(getMapKeys).toHaveBeenCalledTimes(2);
+      expect(getMapKeys).toHaveBeenLastCalledWith(
+        expect.objectContaining({ column: 'json_payload', querySettings }),
+      );
+      expect(fields.map(field => field.path)).toEqual([
+        ['labels'],
+        ['json_payload'],
+        ['labels', 'namespace'],
+        ['json_payload', 'status'],
+      ]);
     });
 
     it('threads dateRange and timestampValueExpression through to getMapKeys', async () => {
