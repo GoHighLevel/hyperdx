@@ -36,6 +36,7 @@ it('signals streamed rows before completion, but waits on an empty in-flight pag
         { data: hasRows ? [{}] : [] },
         {
           isFetching,
+          hasNextPage: true,
           isPlaceholderData: false,
           isError: false,
           onReady,
@@ -47,7 +48,7 @@ it('signals streamed rows before completion, but waits on an empty in-flight pag
   rerender({ hasRows: true, isFetching: true });
   expect(onReady).toHaveBeenCalledTimes(1);
 });
-it('releases a successful empty page and rejects placeholder data and errors', () => {
+it('releases a successful exhausted empty range and rejects placeholders and errors', () => {
   const onReady = jest.fn();
   const { rerender } = renderHook(
     ({ placeholder, error }) =>
@@ -55,6 +56,7 @@ it('releases a successful empty page and rejects placeholder data and errors', (
         { data: [] },
         {
           isFetching: false,
+          hasNextPage: false,
           isPlaceholderData: placeholder,
           isError: error,
           onReady,
@@ -73,10 +75,66 @@ it('does not signal a failed request without any data', () => {
   renderHook(() =>
     useNotifyInitialResultsReady(undefined, {
       isFetching: false,
+      hasNextPage: false,
       isPlaceholderData: false,
       isError: true,
       onReady,
     }),
   );
   expect(onReady).not.toHaveBeenCalled();
+});
+
+it('keeps analytics gated across empty windows until a row arrives', () => {
+  const { result, rerender } = renderHook(
+    ({ rows, isFetching, hasNextPage }) => {
+      const gate = useInitialResultsGate('historical-logs', true);
+      const options = {
+        isFetching,
+        hasNextPage,
+        isPlaceholderData: false,
+        isError: false,
+        onReady: gate.markReady,
+      };
+      useNotifyInitialResultsReady({ data: rows }, options);
+      return gate.ready;
+    },
+    {
+      initialProps: {
+        rows: [] as unknown[],
+        isFetching: false,
+        hasNextPage: true,
+      },
+    },
+  );
+
+  expect(result.current).toBe(false);
+  rerender({ rows: [], isFetching: true, hasNextPage: true });
+  expect(result.current).toBe(false);
+  rerender({ rows: [], isFetching: false, hasNextPage: true });
+  expect(result.current).toBe(false);
+  rerender({ rows: [{}], isFetching: true, hasNextPage: true });
+  expect(result.current).toBe(true);
+});
+
+it('releases analytics when the entire selected range finishes empty', () => {
+  const onReady = jest.fn();
+  const { rerender } = renderHook(
+    ({ isFetching, hasNextPage }) => {
+      const options = {
+        isFetching,
+        hasNextPage,
+        isPlaceholderData: false,
+        isError: false,
+        onReady,
+      };
+      useNotifyInitialResultsReady({ data: [] }, options);
+    },
+    { initialProps: { isFetching: false, hasNextPage: true } },
+  );
+
+  expect(onReady).not.toHaveBeenCalled();
+  rerender({ isFetching: true, hasNextPage: false });
+  expect(onReady).not.toHaveBeenCalled();
+  rerender({ isFetching: false, hasNextPage: false });
+  expect(onReady).toHaveBeenCalledTimes(1);
 });

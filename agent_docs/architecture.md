@@ -203,3 +203,8 @@ query-prefix kill. Both ClickHouse clients recheck cancellation after settings
 discovery so abandoned work cannot dispatch late. Explicit quoted identifier
 searches retain equality semantics; substring searches are never silently
 narrowed.
+
+
+### Historical search analytics readiness
+
+The initial-results gate releases optional search analytics on the first real streamed log row, or after an empty result has exhausted all pages in the selected range. A completed empty intermediate time window is not an exhausted search. The row table forwards pagination state to the readiness hook; query predicates, ordering and page generation are unchanged.
