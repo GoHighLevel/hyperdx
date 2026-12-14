@@ -80,7 +80,7 @@ import {
   IconTags,
   IconX,
 } from '@tabler/icons-react';
-import { keepPreviousData, useIsFetching } from '@tanstack/react-query';
+import { useIsFetching } from '@tanstack/react-query';
 import { SortingState } from '@tanstack/react-table';
 import CodeMirror from '@uiw/react-codemirror';
 
@@ -399,12 +399,17 @@ export function SearchNumRows({
 }) {
   const [statsOpened, { open: openStats, close: closeStats }] =
     useDisclosure(false);
-  const { data, isLoading, error } = useExplainQuery(config, {
-    enabled,
-    // Keep the previous row count on screen while a new EXPLAIN runs so the
-    // "Scanned Rows" value doesn't flash a loading state on every live-tail
-    // poll (each poll changes the dateRange, and thus the query key).
-    placeholderData: keepPreviousData,
+  const {
+    data,
+    isFetching: isLoading,
+    error,
+    refetch: estimateRows,
+  } = useExplainQuery(config, {
+    // Planning a text-index query can itself read substantial remote data.
+    enabled: false,
+    placeholderData: undefined,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
 
   if (!enabled) {
@@ -428,7 +433,26 @@ export function SearchNumRows({
         title={sqlConfig != null ? 'Generated SQL (Timeline)' : 'Generated SQL'}
         size="xl"
       >
-        <ChartSQLPreview config={sqlConfig ?? config} enableCopy />
+        <Stack gap="sm">
+          <ChartSQLPreview config={sqlConfig ?? config} enableCopy />
+          <Group gap="xs">
+            <Button
+              variant="secondary"
+              size="xs"
+              loading={isLoading}
+              onClick={() => void estimateRows()}
+            >
+              Estimate scanned rows
+            </Button>
+            <Text size="xs" c="dimmed">
+              {error
+                ? 'Estimate unavailable'
+                : numRows != null
+                  ? `Estimated rows to scan: ${Number(numRows).toLocaleString()}`
+                  : null}
+            </Text>
+          </Group>
+        </Stack>
       </Modal>
       <Group gap={4} align="center">
         <Text size="xs">
