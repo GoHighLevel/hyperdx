@@ -3,11 +3,15 @@ import type { BuilderChartConfigWithDateRange } from '@hyperdx/common-utils/dist
 import {
   ActionIcon,
   Autocomplete,
+  Button,
   Flex,
   FlexProps,
   Popover,
+  Select,
   Text,
+  TextInput,
   Tooltip,
+  UnstyledButton,
 } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import {
@@ -15,6 +19,8 @@ import {
   IconCopy,
   IconFilter,
   IconFilterX,
+  IconPinned,
+  IconPlus,
   IconX,
 } from '@tabler/icons-react';
 
@@ -25,6 +31,8 @@ import {
   CLIPBOARD_ERROR_MESSAGE,
   copyTextToClipboard,
 } from '@/utils/clipboard';
+
+import type { SearchFilterPin } from './searchFilterPins';
 
 const MAX_VISIBLE_PILLS = 8;
 // Cap the value list fetched for the in-pill value picker.
@@ -45,7 +53,23 @@ type PillItem = {
   // user's locale/timezone). The raw `value`/`rawValue` are kept intact for
   // SQL generation, value editing, copy, and the URL round-trip.
   displayValue?: string;
+  paused?: boolean;
+  pin?: SearchFilterPin;
+  outsideSearch?: boolean;
 };
+
+function sameValue(a: PillItem, b: PillItem) {
+  return a.field === b.field && a.type === b.type && a.rawValue === b.rawValue;
+}
+
+function samePin(a: SearchFilterPin, b: SearchFilterPin) {
+  return (
+    a.field === b.field &&
+    a.value === b.value &&
+    a.excluded === b.excluded &&
+    a.columnType === b.columnType
+  );
+}
 
 function flattenFilters(
   filters: FilterStateHook['filters'],
@@ -113,6 +137,8 @@ function FilterPill({
   onRemove,
   onTogglePolarity,
   onReplaceValue,
+  onTogglePause,
+  onTogglePin,
 }: {
   pill: PillItem;
   isInvalid?: boolean;
@@ -121,6 +147,8 @@ function FilterPill({
   onRemove: () => void;
   onTogglePolarity: () => void;
   onReplaceValue: (value: string) => void;
+  onTogglePause: () => void;
+  onTogglePin?: () => void;
 }) {
   const isExcluded = pill.type === 'excluded';
   const operator = isExcluded ? ' != ' : pill.type === 'range' ? ': ' : ' = ';
@@ -183,7 +211,7 @@ function FilterPill({
       `Filter not applied: "${pill.field}" isn't a column on the current source. It will reapply if you switch back.`)
     : `${pill.field}${operator}${label}`;
 
-  const showDangerAccent = isExcluded && !isInvalid;
+  const showDangerAccent = isExcluded && !isInvalid && !pill.paused;
 
   // Commit the typed/picked value, but only when it actually differs from the
   // current one (avoids a redundant query on blur with no change).
@@ -217,6 +245,7 @@ function FilterPill({
       <span
         data-testid={`active-filter-pill-${pill.field}`}
         data-invalid={isInvalid ? 'true' : undefined}
+        data-paused={pill.paused || undefined}
         onClick={isEditable ? () => setOpened(o => !o) : undefined}
         style={{
           ...pillStyle,
@@ -229,48 +258,40 @@ function FilterPill({
           border: isInvalid
             ? '1px dashed var(--color-border-emphasis)'
             : '1px solid transparent',
-          opacity: isInvalid ? 0.75 : 1,
+          opacity: isInvalid || pill.paused ? 0.75 : 1,
         }}
       >
-        <Text
-          span
-          size="xxs"
-          c="dimmed"
-          fw={500}
-          style={{
-            flexShrink: 0,
-            maxWidth: 100,
-            textDecoration: isInvalid ? 'line-through' : undefined,
-          }}
-          truncate="start"
+        <UnstyledButton
+          component={isEditable ? 'button' : 'span'}
+          type={isEditable ? 'button' : undefined}
+          aria-expanded={isEditable ? opened : undefined}
+          style={{ display: 'flex', gap: 4, alignItems: 'center', minWidth: 0 }}
         >
-          {pill.field}
-        </Text>
-        <Text
-          span
-          size="xxs"
-          c="dimmed"
-          style={{
-            color: showDangerAccent
-              ? 'var(--mantine-color-red-light-color)'
-              : undefined,
-            textDecoration: isInvalid ? 'line-through' : undefined,
-          }}
-        >
-          {operator}
-        </Text>
-        <Text
-          span
-          size="xxs"
-          fw={500}
-          truncate
-          style={{ textDecoration: isInvalid ? 'line-through' : undefined }}
-        >
-          {label}
-        </Text>
+          {pill.pin && <IconPinned size={12} aria-label="Pinned" />}
+          <Text span size="xxs" c="dimmed" fw={500} truncate>
+            {pill.field}
+          </Text>
+          <Text span size="xxs" c={showDangerAccent ? 'red' : 'dimmed'}>
+            {operator}
+          </Text>
+          <Text
+            span
+            size="xxs"
+            fw={500}
+            truncate
+            td={isInvalid || pill.paused ? 'line-through' : undefined}
+          >
+            {label}
+          </Text>
+          {pill.paused && (
+            <Text span size="xxs" c="dimmed">
+              Paused
+            </Text>
+          )}
+        </UnstyledButton>
         <ActionIcon
           size={14}
-          variant="transparent"
+          variant="subtle"
           color="gray"
           onClick={e => {
             // Keep the one-click remove without also toggling the action menu.
@@ -342,7 +363,32 @@ function FilterPill({
           placeholder={isFetchingValues ? 'Loading values...' : pill.value}
           aria-label="Change filter value"
         />
-        <Flex gap={4} align="center">
+        <Flex gap={4} align="center" wrap="wrap">
+          <Button
+            type="button"
+            size="compact-xs"
+            variant="subtle"
+            onClick={() => {
+              onTogglePause();
+              setOpened(false);
+            }}
+          >
+            {pill.paused ? 'Resume filter' : 'Pause filter'}
+          </Button>
+          {onTogglePin && (
+            <Button
+              type="button"
+              size="compact-xs"
+              variant="subtle"
+              onClick={() => {
+                onTogglePin();
+                setOpened(false);
+              }}
+            >
+              {pill.pin ? 'Unpin filter' : 'Pin across searches'}
+            </Button>
+          )}
+
           <Tooltip label={copied ? 'Copied' : 'Copy value'}>
             <ActionIcon
               size="sm"
@@ -378,15 +424,116 @@ function FilterPill({
   );
 }
 
+function AddFilter({
+  fields,
+  onAdd,
+}: {
+  fields: ReadonlyMap<string, string>;
+  onAdd: (field: string, value: string, excluded: boolean) => void;
+}) {
+  const [opened, setOpened] = useState(false);
+  const [field, setField] = useState<string | null>(null);
+  const [value, setValue] = useState('');
+  const [operator, setOperator] = useState<string | null>('include');
+  const options = useMemo(() => [...fields.keys()].sort(), [fields]);
+  const valid = field != null && fields.has(field) && value.trim() !== '';
+  const apply = () => {
+    if (!valid) return;
+    onAdd(field, value, operator === 'exclude');
+    setOpened(false);
+    setValue('');
+  };
+
+  return (
+    <Popover
+      opened={opened}
+      onChange={setOpened}
+      position="bottom-start"
+      shadow="md"
+      trapFocus
+    >
+      <Popover.Target>
+        <Button
+          size="compact-xs"
+          variant="subtle"
+          type="button"
+          leftSection={<IconPlus size={13} />}
+          disabled={options.length === 0}
+          onClick={() => setOpened(!opened)}
+        >
+          Add filter
+        </Button>
+      </Popover.Target>
+      <Popover.Dropdown w={260}>
+        <Select
+          label="Field"
+          data={options}
+          value={field}
+          onChange={setField}
+          searchable
+          size="xs"
+          comboboxProps={{ withinPortal: false }}
+        />
+        <Select
+          label="Operator"
+          data={[
+            { value: 'include', label: 'Include' },
+            { value: 'exclude', label: 'Exclude' },
+          ]}
+          value={operator}
+          onChange={setOperator}
+          allowDeselect={false}
+          size="xs"
+          mt="xs"
+          comboboxProps={{ withinPortal: false }}
+        />
+        <TextInput
+          label="Value"
+          value={value}
+          onChange={event => setValue(event.currentTarget.value)}
+          size="xs"
+          mt="xs"
+          onKeyDown={event => {
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              apply();
+            }
+          }}
+        />
+        <Button
+          type="button"
+          variant="primary"
+          size="compact-xs"
+          mt="sm"
+          disabled={!valid}
+          onClick={apply}
+        >
+          Apply filter
+        </Button>
+      </Popover.Dropdown>
+    </Popover>
+  );
+}
+
+const NO_PINS: SearchFilterPin[] = [];
+
 export const ActiveFilterPills = memo(function ActiveFilterPills({
   searchFilters,
   invalidFields,
   invalidFieldReason,
   chartConfig,
   dateTimeColumns = EMPTY_DATE_TIME_COLUMNS,
+  fields,
+  pins = NO_PINS,
+  onPinsChange,
   ...flexProps
 }: {
   searchFilters: FilterStateHook;
+  fields?: ReadonlyMap<string, string>;
+  pins?: SearchFilterPin[];
+  onPinsChange?: (
+    update: (previous: SearchFilterPin[]) => SearchFilterPin[],
+  ) => void;
   /**
    * Map of DateTime/Date column name → ClickHouse type. Their pill values are
    * formatted to the user's locale/timezone for display, matching the results
@@ -420,10 +567,30 @@ export const ActiveFilterPills = memo(function ActiveFilterPills({
   } = searchFilters;
 
   const formatTime = useFormatTime();
-  const pills = useMemo(
-    () => flattenFilters(filters, { dateTimeColumns, formatTime }),
-    [filters, dateTimeColumns, formatTime],
-  );
+  const [paused, setPaused] = useState<PillItem[]>([]);
+  const pills = useMemo(() => {
+    const active = flattenFilters(filters, { dateTimeColumns, formatTime });
+    const retained = paused.filter(
+      pill => !active.some(other => sameValue(pill, other)),
+    );
+    for (const pin of pins) {
+      const candidate: PillItem = {
+        field: pin.field,
+        value: String(pin.value),
+        rawValue: pin.value,
+        type: pin.excluded ? 'excluded' : 'included',
+        paused: pin.paused,
+        pin,
+      };
+      const local = active.find(pill => sameValue(pill, candidate));
+      if (local && fields?.get(pin.field) === pin.columnType) {
+        local.pin = pin;
+      } else {
+        retained.push({ ...candidate, outsideSearch: true });
+      }
+    }
+    return [...active, ...retained];
+  }, [filters, dateTimeColumns, formatTime, paused, pins, fields]);
   const [expanded, setExpanded] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -432,54 +599,133 @@ export const ActiveFilterPills = memo(function ActiveFilterPills({
     return () => clearTimeout(confirmTimerRef.current);
   }, []);
 
-  const handleRemove = useCallback(
-    (pill: PillItem) => {
-      if (pill.type === 'range') {
-        clearFilter(pill.field);
-      } else {
-        setFilterValue(
-          pill.field,
-          pill.rawValue!,
-          pill.type === 'excluded' ? 'exclude' : undefined,
-        );
-      }
-    },
-    [setFilterValue, clearFilter],
-  );
+  const changePin = (pin: SearchFilterPin, change?: Partial<SearchFilterPin>) =>
+    onPinsChange?.(previous =>
+      previous.flatMap(item =>
+        !samePin(item, pin) ? [item] : change ? [{ ...item, ...change }] : [],
+      ),
+    );
 
-  // Flip a value between included and excluded in place. setFilterValue's
-  // 'include'/'exclude' actions already move the value across the two sets, so
-  // an excluded pill goes to included and vice versa without a remove + re-add.
-  const handleTogglePolarity = useCallback(
-    (pill: PillItem) => {
-      if (pill.rawValue == null) {
-        return;
-      }
+  const removeSelection = (pill: PillItem) => {
+    if (pill.outsideSearch || pill.paused) return;
+    if (pill.type === 'range') clearFilter(pill.field);
+    else if (pill.rawValue != null) {
       setFilterValue(
         pill.field,
         pill.rawValue,
-        pill.type === 'excluded' ? 'include' : 'exclude',
+        pill.type === 'excluded' ? 'exclude' : undefined,
       );
-    },
-    [setFilterValue],
-  );
+    }
+  };
 
-  // Swap a pill's value for another value of the same field, preserving the
-  // pill's polarity. One atomic update (no remove + re-add double query run).
-  const handleReplaceValue = useCallback(
-    (pill: PillItem, newValue: string) => {
-      if (pill.rawValue == null) {
-        return;
+  const handleRemove = (pill: PillItem) => {
+    if (pill.pin) changePin(pill.pin);
+    if (pill.paused)
+      setPaused(previous => previous.filter(item => !sameValue(item, pill)));
+    removeSelection(pill);
+  };
+
+  const handleAdd = (
+    field: string,
+    value: string | boolean,
+    excluded: boolean,
+  ) => {
+    const selection = filters[field];
+    if (!(excluded ? selection?.excluded : selection?.included)?.has(value)) {
+      setFilterValue(field, value, excluded ? 'exclude' : 'include');
+    }
+  };
+
+  const handlePause = (pill: PillItem) => {
+    if (pill.rawValue == null) return;
+    if (pill.pin) {
+      changePin(pill.pin, { paused: !pill.paused });
+      if (!pill.paused) removeSelection(pill);
+    } else if (pill.paused) {
+      setPaused(previous => previous.filter(item => !sameValue(item, pill)));
+      handleAdd(pill.field, pill.rawValue, pill.type === 'excluded');
+    } else {
+      setPaused(previous => [...previous, { ...pill, paused: true }]);
+      removeSelection(pill);
+    }
+  };
+
+  const handlePin = (pill: PillItem) => {
+    const columnType = fields?.get(pill.field);
+    if (!columnType || pill.rawValue == null) return;
+    if (pill.pin) {
+      changePin(pill.pin);
+      if (pill.outsideSearch) {
+        if (pill.paused)
+          setPaused(previous => [
+            ...previous,
+            { ...pill, pin: undefined, outsideSearch: false },
+          ]);
+        else handleAdd(pill.field, pill.rawValue, pill.type === 'excluded');
       }
+      return;
+    }
+    if (pill.paused)
+      setPaused(previous => previous.filter(item => !sameValue(item, pill)));
+    const pin = {
+      field: pill.field,
+      value: pill.rawValue,
+      excluded: pill.type === 'excluded',
+      columnType,
+      paused: pill.paused,
+    };
+    onPinsChange?.(previous =>
+      previous.some(item => samePin(item, pin)) ? previous : [...previous, pin],
+    );
+  };
+
+  const handleTogglePolarity = (pill: PillItem) => {
+    if (pill.rawValue == null) return;
+    const excluded = pill.type === 'excluded';
+    if (pill.pin) changePin(pill.pin, { excluded: !excluded });
+    if (pill.paused && !pill.pin) {
+      setPaused(previous =>
+        previous.map(item =>
+          sameValue(item, pill)
+            ? { ...item, type: excluded ? 'included' : 'excluded' }
+            : item,
+        ),
+      );
+    } else if (!pill.outsideSearch) {
+      setFilterValue(
+        pill.field,
+        pill.rawValue,
+        excluded ? 'include' : 'exclude',
+      );
+    }
+  };
+
+  const handleReplaceValue = (pill: PillItem, newValue: string) => {
+    if (pill.rawValue == null) return;
+    const excluded = pill.type === 'excluded';
+    if (pill.pin) changePin(pill.pin, { value: newValue });
+    if (pill.paused && !pill.pin) {
+      setPaused(previous =>
+        previous.map(item =>
+          sameValue(item, pill)
+            ? {
+                ...item,
+                rawValue: newValue,
+                value: newValue,
+                displayValue: undefined,
+              }
+            : item,
+        ),
+      );
+    } else if (!pill.outsideSearch) {
       replaceFilterValue(
         pill.field,
         pill.rawValue,
         newValue,
-        pill.type === 'excluded' ? 'exclude' : 'include',
+        excluded ? 'exclude' : 'include',
       );
-    },
-    [replaceFilterValue],
-  );
+    }
+  };
 
   const handleClearAll = useCallback(() => {
     if (!confirmClear) {
@@ -489,11 +735,13 @@ export const ActiveFilterPills = memo(function ActiveFilterPills({
       return;
     }
     clearAllFilters();
+    setPaused([]);
+    onPinsChange?.(() => []);
     setConfirmClear(false);
     clearTimeout(confirmTimerRef.current);
-  }, [confirmClear, clearAllFilters]);
+  }, [confirmClear, clearAllFilters, onPinsChange]);
 
-  if (pills.length === 0) {
+  if (pills.length === 0 && !fields) {
     return null;
   }
 
@@ -503,22 +751,36 @@ export const ActiveFilterPills = memo(function ActiveFilterPills({
   return (
     <Flex gap={4} px="sm" wrap="wrap" align="center" {...flexProps}>
       {visiblePills.map((pill, i) => {
-        const isInvalid = invalidFields?.has(pill.field) ?? false;
+        const incompatiblePin =
+          !!pill.pin && fields?.get(pill.field) !== pill.pin.columnType;
+        const isInvalid =
+          incompatiblePin || (invalidFields?.has(pill.field) ?? false);
         return (
           <FilterPill
             key={`${pill.field}-${pill.type}-${pill.value}-${i}`}
             pill={pill}
             isInvalid={isInvalid}
             invalidReason={
-              isInvalid ? invalidFieldReason?.(pill.field) : undefined
+              incompatiblePin
+                ? 'Pinned filter is unavailable on this source.'
+                : isInvalid
+                  ? invalidFieldReason?.(pill.field)
+                  : undefined
             }
             chartConfig={chartConfig}
             onRemove={() => handleRemove(pill)}
             onTogglePolarity={() => handleTogglePolarity(pill)}
             onReplaceValue={value => handleReplaceValue(pill, value)}
+            onTogglePause={() => handlePause(pill)}
+            onTogglePin={
+              onPinsChange && fields?.has(pill.field) && pill.type !== 'range'
+                ? () => handlePin(pill)
+                : undefined
+            }
           />
         );
       })}
+      {fields && <AddFilter fields={fields} onAdd={handleAdd} />}
       {!expanded && hiddenCount > 0 && (
         <Text
           size="xxs"
