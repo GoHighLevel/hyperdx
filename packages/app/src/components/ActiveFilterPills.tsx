@@ -125,7 +125,7 @@ const pillStyle = {
   lineHeight: '18px',
   cursor: 'default',
   whiteSpace: 'nowrap' as const,
-  maxWidth: 260,
+  maxWidth: 'min(540px, 100%)',
   overflow: 'hidden',
 };
 
@@ -267,11 +267,29 @@ function FilterPill({
           aria-expanded={isEditable ? opened : undefined}
           style={{ display: 'flex', gap: 4, alignItems: 'center', minWidth: 0 }}
         >
-          {pill.pin && <IconPinned size={12} aria-label="Pinned" />}
-          <Text span size="xxs" c="dimmed" fw={500} truncate>
+          {pill.pin && (
+            <IconPinned
+              size={12}
+              aria-label="Pinned"
+              style={{ flexShrink: 0 }}
+            />
+          )}
+          <Text
+            span
+            size="xxs"
+            c="dimmed"
+            fw={500}
+            truncate
+            style={{ maxWidth: 100, flexShrink: 0 }}
+          >
             {pill.field}
           </Text>
-          <Text span size="xxs" c={showDangerAccent ? 'red' : 'dimmed'}>
+          <Text
+            span
+            size="xxs"
+            c={showDangerAccent ? 'red' : 'dimmed'}
+            style={{ flexShrink: 0 }}
+          >
             {operator}
           </Text>
           <Text
