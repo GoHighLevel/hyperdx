@@ -99,6 +99,10 @@ import { ShareLogButton } from '@/components/LogShare';
 import { useSummaryFields } from '@/components/LogSummaryDemo/useSummaryFields';
 import OnboardingModal from '@/components/OnboardingModal';
 import { QuickIncidentGuideButton } from '@/components/QuickIncidentGuideButton';
+import {
+  buildPinnedSearchFilters,
+  type SearchFilterPin,
+} from '@/components/searchFilterPins';
 import FilterQueryInput from '@/components/SearchInput/FilterQueryInput';
 import { getStoredLanguage } from '@/components/SearchInput/SearchWhereInput';
 import SearchPageActionBar from '@/components/SearchPageActionBar';
@@ -179,6 +183,7 @@ import {
   parseAsSortingStateString,
   parseAsStringEncoded,
 } from './utils/queryParsers';
+import api from './api';
 import { LOCAL_STORE_CONNECTIONS_KEY } from './connection';
 import { useCanEditDashboard } from './dashboardFolders';
 import { DBSearchPageAlertModal } from './DBSearchPageAlertModal';
@@ -233,6 +238,7 @@ const SearchConfigSchema = z.object({
 type SearchConfigFromSchema = z.infer<typeof SearchConfigSchema>;
 
 const QUERY_KEY_PREFIX = 'search';
+const NO_SEARCH_PINS: SearchFilterPin[] = [];
 
 // Clicks inside the results panel keep the row side panel open (so users can
 // scroll the table or select a different row); clicks anywhere else on the page
@@ -1072,6 +1078,24 @@ export function DBSearchPage({ dashboard }: { dashboard?: Dashboard } = {}) {
 
 function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
   const { canManageShared } = usePermissions();
+  const { data: me } = api.useMe();
+  const pinOwner = IS_LOCAL_MODE
+    ? 'local'
+    : me?.id && me.team.id && `${me.team.id}:${me.id}`;
+  const [pinsByOwner, setPinsByOwner] = useLocalStorage<
+    Record<string, SearchFilterPin[]>
+  >('hdx-search-filter-pins', {});
+  const searchPins = (pinOwner && pinsByOwner?.[pinOwner]) || NO_SEARCH_PINS;
+  const updateSearchPins = useCallback(
+    (update: (previous: SearchFilterPin[]) => SearchFilterPin[]) => {
+      if (!pinOwner) return;
+      setPinsByOwner(previous => ({
+        ...previous,
+        [pinOwner]: update(previous?.[pinOwner] ?? NO_SEARCH_PINS),
+      }));
+    },
+    [pinOwner, setPinsByOwner],
+  );
   const canEditDashboard = useCanEditDashboard(dashboard);
   const developerUI = useDeveloperUI();
   const brandName = useBrandDisplayName();
@@ -1418,6 +1442,19 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
     },
     { enabled: !!inputSourceObj },
   );
+  const toolbarFields = useMemo(
+    () =>
+      new Map(
+        inputSourceColumns
+          ?.filter(column =>
+            /^(?:(?:Nullable|LowCardinality)\()*(?:String|FixedString|Enum|U?Int|Float|Decimal|UUID|IPv[46])/.test(
+              column.type,
+            ),
+          )
+          .map(column => [column.name, column.type]),
+      ),
+    [inputSourceColumns],
+  );
   const knownColumns = useMemo(
     () =>
       inputSourceColumns
@@ -1581,6 +1618,25 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
   const [saveSearchModalState, setSaveSearchModalState] = useState<
     'create' | 'update' | undefined
   >(undefined);
+  const resultFilters = useMemo(() => {
+    const existing = searchedConfig.filters ?? [];
+    if (dashboard || chartSourceId !== inputSource || searchPins.length === 0)
+      return existing;
+    const appliedPins = buildPinnedSearchFilters(
+      searchPins,
+      toolbarFields,
+      existing,
+    );
+    return appliedPins.length ? [...existing, ...appliedPins] : existing;
+  }, [
+    dashboard,
+    chartSourceId,
+    inputSource,
+    searchPins,
+    searchedConfig.filters,
+    toolbarFields,
+  ]);
+
   const chartSearchConfig = useMemo(
     () => ({
       select:
@@ -1593,7 +1649,7 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
       where: searchedConfig.where ?? '',
       whereLanguage:
         searchedConfig.whereLanguage ?? getStoredLanguage() ?? 'lucene',
-      filters: searchedConfig.filters ?? [],
+      filters: resultFilters,
       orderBy: searchedConfig.orderBy ?? '',
     }),
     [
@@ -1602,7 +1658,7 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
       searchedSource?.kind,
       defaultSearchConfig.select,
       knownColumns,
-      searchedConfig.filters,
+      resultFilters,
       searchedConfig.orderBy,
       searchedConfig.select,
       searchedConfig.where,
@@ -2573,7 +2629,11 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
           </Flex>
         </Flex>
         <ActiveFilterPills
+          key={`${savedSearchId ?? 'search'}:${inputSource ?? ''}`}
           searchFilters={searchFilters}
+          fields={dashboard ? undefined : toolbarFields}
+          pins={dashboard ? NO_SEARCH_PINS : searchPins}
+          onPinsChange={!dashboard && pinOwner ? updateSearchPins : undefined}
           chartConfig={filtersChartConfig}
           dateTimeColumns={dateTimeColumns}
           mt={6}

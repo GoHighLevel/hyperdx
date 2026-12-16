@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { BuilderChartConfigWithDateRange } from '@hyperdx/common-utils/dist/types';
 import { act, fireEvent, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -84,6 +85,90 @@ describe('ActiveFilterPills', () => {
     expect(screen.queryByText(' = ')).not.toBeInTheDocument();
   });
 
+  it('adds a value filter directly from the toolbar', async () => {
+    jest.useRealTimers();
+    const user = userEvent.setup();
+    const searchFilters = makeSearchFilters({});
+    renderWithMantine(
+      <ActiveFilterPills
+        searchFilters={searchFilters}
+        chartConfig={CHART_CONFIG}
+        fields={new Map([['path', 'String']])}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Add filter' }));
+    await user.click(await screen.findByLabelText('Field'));
+    fireEvent.click(
+      await screen.findByRole('option', { name: 'path', hidden: true }),
+    );
+    await user.type(screen.getByLabelText('Value'), '/share');
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Apply filter', hidden: true }),
+    );
+    expect(searchFilters.setFilterValue).toHaveBeenCalledWith(
+      'path',
+      '/share',
+      'include',
+    );
+  });
+
+  it('keeps a paused value visible and can resume it', async () => {
+    jest.useRealTimers();
+    const user = userEvent.setup();
+    const searchFilters = makeSearchFilters({
+      path: { included: new Set(['/share']), excluded: new Set() },
+    });
+    function Harness() {
+      const [filters, setFilters] = useState(searchFilters.filters);
+      return (
+        <ActiveFilterPills
+          searchFilters={{
+            ...searchFilters,
+            filters,
+            setFilterValue: (field, value, action) => {
+              searchFilters.setFilterValue(field, value, action);
+              setFilters(previous =>
+                previous[field]
+                  ? {}
+                  : {
+                      [field]: {
+                        included: new Set([value]),
+                        excluded: new Set(),
+                      },
+                    },
+              );
+            },
+          }}
+          chartConfig={CHART_CONFIG}
+        />
+      );
+    }
+    renderWithMantine(<Harness />);
+    await user.click(screen.getByTestId('active-filter-pill-path'));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Pause filter', hidden: true }),
+    );
+    expect(searchFilters.setFilterValue).toHaveBeenCalledWith(
+      'path',
+      '/share',
+      undefined,
+    );
+    expect(screen.getByText('Paused')).toBeInTheDocument();
+    await user.click(screen.getByTestId('active-filter-pill-path'));
+    fireEvent.click(
+      await screen.findByRole('button', {
+        name: 'Resume filter',
+        hidden: true,
+      }),
+    );
+    expect(searchFilters.setFilterValue).toHaveBeenLastCalledWith(
+      'path',
+      '/share',
+      'include',
+    );
+  });
+
   it('renders included filter pills', () => {
     const searchFilters = makeSearchFilters({
       status: {
@@ -160,7 +245,9 @@ describe('ActiveFilterPills', () => {
     });
     renderPills(searchFilters);
     // Click the x button (the svg icon's parent ActionIcon)
-    const removeButtons = screen.getAllByRole('button');
+    const removeButtons = screen.getAllByRole('button', {
+      name: 'Remove filter',
+    });
     fireEvent.click(removeButtons[0]);
     expect(searchFilters.setFilterValue).toHaveBeenCalledWith(
       'status',
@@ -177,7 +264,9 @@ describe('ActiveFilterPills', () => {
       },
     });
     renderPills(searchFilters);
-    const removeButtons = screen.getAllByRole('button');
+    const removeButtons = screen.getAllByRole('button', {
+      name: 'Remove filter',
+    });
     fireEvent.click(removeButtons[0]);
     expect(searchFilters.setFilterValue).toHaveBeenCalledWith(
       'status',
@@ -195,7 +284,9 @@ describe('ActiveFilterPills', () => {
       },
     });
     renderPills(searchFilters);
-    const removeButtons = screen.getAllByRole('button');
+    const removeButtons = screen.getAllByRole('button', {
+      name: 'Remove filter',
+    });
     fireEvent.click(removeButtons[0]);
     expect(searchFilters.clearFilter).toHaveBeenCalledWith('duration');
   });
