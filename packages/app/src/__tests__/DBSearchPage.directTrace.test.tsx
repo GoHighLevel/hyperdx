@@ -3,6 +3,7 @@ import { SourceKind } from '@hyperdx/common-utils/dist/types';
 import { MantineProvider } from '@mantine/core';
 import { act, render, screen, waitFor } from '@testing-library/react';
 
+import type { Dashboard } from '@/dashboard';
 import { DBSearchPage } from '@/DBSearchPage';
 
 const mockRouterPush = jest.fn();
@@ -213,7 +214,8 @@ jest.mock('@/components/DBTimeChart', () => ({
 }));
 
 jest.mock('@/components/ActiveFilterPills', () => ({
-  ActiveFilterPills: () => <div />,
+  ActiveFilterPills: ({ fields }: { fields?: ReadonlyMap<string, string> }) =>
+    fields ? <button type="button">Add filter</button> : null,
 }));
 jest.mock('@/components/ContactSupportText', () => ({
   ContactSupportText: () => <div />,
@@ -353,6 +355,53 @@ describe('DBSearchPage direct trace flow', () => {
         connection: 'conn',
       },
     ];
+  });
+
+  it('shows Add filter in a dashboard-backed Developer View', async () => {
+    mockDirectTraceId = null;
+    mockSearchedConfig = { ...mockSearchedConfig, source: 'log-source' };
+    const dashboard: Dashboard = {
+      id: 'developer-view',
+      name: 'Developer View',
+      tags: [],
+      tiles: [],
+      searchView: {
+        version: 1,
+        search: {
+          source: 'log-source',
+          where: '',
+          whereLanguage: 'lucene',
+          select: '',
+          orderBy: '',
+          filters: [],
+        },
+        time: {
+          from: 1,
+          to: 60000,
+          isLive: false,
+          liveInterval: 300000,
+          refreshFrequency: 10000,
+        },
+        analysisMode: 'results',
+        denoise: false,
+        preferences: {},
+        userPreferences: {
+          isUTC: true,
+          timeFormat: '24h',
+          logFontSize: 12,
+          font: 'Inter',
+        },
+        sharedPins: { fields: [], filters: {} },
+        personalPins: { fields: [], filters: {} },
+      },
+    };
+    window.history.pushState({}, '', '/dashboards/developer-view');
+    await act(async () =>
+      renderWithMantine(<DBSearchPage dashboard={dashboard} />),
+    );
+    expect(
+      screen.getByRole('button', { name: 'Add filter' }),
+    ).toBeInTheDocument();
   });
 
   it('shows the incident guide to log-search users without a query action', async () => {
