@@ -1632,7 +1632,7 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
   >(undefined);
   const resultFilters = useMemo(() => {
     const existing = searchedConfig.filters ?? [];
-    if (dashboard || chartSourceId !== inputSource || searchPins.length === 0)
+    if (chartSourceId !== inputSource || searchPins.length === 0)
       return existing;
     const appliedPins = buildPinnedSearchFilters(
       searchPins,
@@ -1641,7 +1641,6 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
     );
     return appliedPins.length ? [...existing, ...appliedPins] : existing;
   }, [
-    dashboard,
     chartSourceId,
     inputSource,
     searchPins,
@@ -2640,15 +2639,15 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
         <ActiveFilterPills
           key={`${savedSearchId ?? 'search'}:${inputSource ?? ''}`}
           searchFilters={searchFilters}
-          fields={dashboard ? undefined : toolbarFields}
+          fields={toolbarFields}
           toolbarTerms={filters?.flatMap(filter => {
             const term = getToolbarSearchTerm(filter);
             return term ? [term] : [];
           })}
           onToolbarTermChange={updateToolbarTerm}
           onClearToolbarTerms={clearToolbarTerms}
-          pins={dashboard ? NO_SEARCH_PINS : searchPins}
-          onPinsChange={!dashboard && pinOwner ? updateSearchPins : undefined}
+          pins={searchPins}
+          onPinsChange={pinOwner ? updateSearchPins : undefined}
           chartConfig={filtersChartConfig}
           dateTimeColumns={dateTimeColumns}
           mt={6}
