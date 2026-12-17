@@ -22,6 +22,7 @@ export function filterQueryPresentation(
   const clauses = filters.flatMap(filter => {
     if (
       filter.type === 'sql_ast' ||
+      (filter.type === 'sql' && filter.toolbarTerm != null) ||
       (language === 'sql' && filter.type !== 'sql')
     ) {
       remainingFilters.push(filter);
