@@ -1180,10 +1180,20 @@ export const SqlAstFilterSchema = z.object({
 
 export type SqlAstFilter = z.infer<typeof SqlAstFilterSchema>;
 
+export const ToolbarSearchTermSchema = z.object({
+  column: z.string().min(1),
+  path: z.array(z.string().min(1)),
+  operator: z.enum(['include', 'exclude', 'contains', 'notContains']),
+  value: z.string().min(1),
+});
+
+export type ToolbarSearchTerm = z.infer<typeof ToolbarSearchTermSchema>;
+
 export const FilterSchema = z.union([
   z.object({
     type: z.enum(['lucene', 'sql']),
     condition: z.string(),
+    toolbarTerm: ToolbarSearchTermSchema.optional(),
   }),
   SqlAstFilterSchema,
 ]);
