@@ -1,5 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { BuilderChartConfigWithDateRange } from '@hyperdx/common-utils/dist/types';
+import type {
+  BuilderChartConfigWithDateRange,
+  ToolbarSearchTerm,
+} from '@hyperdx/common-utils/dist/types';
 import {
   ActionIcon,
   Autocomplete,
@@ -33,6 +36,7 @@ import {
 } from '@/utils/clipboard';
 
 import type { SearchFilterPin } from './searchFilterPins';
+import { sameToolbarSearchTerm, toolbarSearchField } from './toolbarSearchTerm';
 
 const MAX_VISIBLE_PILLS = 8;
 // Cap the value list fetched for the in-pill value picker.
@@ -56,19 +60,50 @@ type PillItem = {
   paused?: boolean;
   pin?: SearchFilterPin;
   outsideSearch?: boolean;
+  term?: ToolbarSearchTerm;
 };
 
 function sameValue(a: PillItem, b: PillItem) {
+  if (a.term || b.term)
+    return !!(a.term && b.term && sameToolbarSearchTerm(a.term, b.term));
   return a.field === b.field && a.type === b.type && a.rawValue === b.rawValue;
 }
 
 function samePin(a: SearchFilterPin, b: SearchFilterPin) {
   return (
-    a.field === b.field &&
+    sameValue(pinPill(a), pinPill(b)) &&
     a.value === b.value &&
     a.excluded === b.excluded &&
     a.columnType === b.columnType
   );
+}
+
+function termPill(term: ToolbarSearchTerm): PillItem {
+  return {
+    field: toolbarSearchField(term),
+    value: term.value,
+    rawValue: term.value,
+    type:
+      term.operator === 'exclude' || term.operator === 'notContains'
+        ? 'excluded'
+        : 'included',
+    term,
+  };
+}
+
+function pinPill(pin: SearchFilterPin): PillItem {
+  return {
+    ...(pin.term
+      ? termPill(pin.term)
+      : {
+          field: pin.field,
+          value: String(pin.value),
+          rawValue: pin.value,
+          type: pin.excluded ? 'excluded' : 'included',
+        }),
+    paused: pin.paused,
+    pin,
+  };
 }
 
 function flattenFilters(
@@ -151,13 +186,29 @@ function FilterPill({
   onTogglePin?: () => void;
 }) {
   const isExcluded = pill.type === 'excluded';
-  const operator = isExcluded ? ' != ' : pill.type === 'range' ? ': ' : ' = ';
+  const operator =
+    pill.term?.operator === 'contains'
+      ? ' contains '
+      : pill.term?.operator === 'notContains'
+        ? ' does not contain '
+        : isExcluded
+          ? ' != '
+          : pill.type === 'range'
+            ? ': '
+            : ' = ';
 
   // A range pill has no single value to copy or flip, and an unapplied filter
   // (column missing on the active source) can only be removed. Both keep the
   // plain remove-only pill; only included/excluded pills open the action menu.
   const isEditable = pill.type !== 'range' && !isInvalid;
-  const polarityLabel = isExcluded ? 'Include' : 'Exclude';
+  const polarityLabel =
+    pill.term?.operator === 'contains'
+      ? 'Does not contain'
+      : pill.term?.operator === 'notContains'
+        ? 'Contains'
+        : isExcluded
+          ? 'Include'
+          : 'Exclude';
 
   const [opened, setOpened] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -198,7 +249,7 @@ function FilterPill({
       keys: [pill.field],
       limit: VALUE_EDIT_LIMIT,
     },
-    { enabled: opened && isEditable },
+    { enabled: opened && isEditable && !pill.term },
   );
   const valueOptions = useMemo(
     () => Array.from(new Set([pill.value, ...(keyValues?.[0]?.value ?? [])])),
@@ -447,17 +498,29 @@ function AddFilter({
   onAdd,
 }: {
   fields: ReadonlyMap<string, string>;
-  onAdd: (field: string, value: string, excluded: boolean) => void;
+  onAdd: (term: ToolbarSearchTerm) => void;
 }) {
   const [opened, setOpened] = useState(false);
   const [field, setField] = useState<string | null>(null);
   const [value, setValue] = useState('');
-  const [operator, setOperator] = useState<string | null>('include');
+  const [operator, setOperator] =
+    useState<ToolbarSearchTerm['operator']>('include');
+  const [pathInput, setPathInput] = useState('');
+  const columnType = field ? (fields.get(field) ?? '') : '';
+  const allowPath =
+    /^(?:JSON|Map\(|(?:(?:Nullable|LowCardinality)\()*String)/.test(columnType);
+  const requirePath = /^(?:JSON|Map\()/.test(columnType);
+  const path =
+    allowPath && pathInput.trim()
+      ? pathInput.split('.').map(key => key.trim())
+      : [];
+  const validPath = (!requirePath || path.length > 0) && path.every(Boolean);
   const options = useMemo(() => [...fields.keys()].sort(), [fields]);
-  const valid = field != null && fields.has(field) && value.trim() !== '';
+  const valid =
+    field != null && fields.has(field) && value.trim() !== '' && validPath;
   const apply = () => {
     if (!valid) return;
-    onAdd(field, value, operator === 'exclude');
+    onAdd({ column: field, path, operator, value });
     setOpened(false);
     setValue('');
   };
@@ -487,19 +550,43 @@ function AddFilter({
           label="Field"
           data={options}
           value={field}
-          onChange={setField}
+          onChange={next => {
+            setField(next);
+            setPathInput('');
+          }}
           searchable
           size="xs"
           comboboxProps={{ withinPortal: false }}
         />
+        {allowPath && (
+          <TextInput
+            label="JSON or map field path"
+            placeholder="request.path"
+            required={requirePath}
+            value={pathInput}
+            onChange={event => setPathInput(event.currentTarget.value)}
+            size="xs"
+            mt="xs"
+          />
+        )}
         <Select
           label="Operator"
           data={[
             { value: 'include', label: 'Include' },
             { value: 'exclude', label: 'Exclude' },
+            { value: 'contains', label: 'Contains' },
+            { value: 'notContains', label: 'Does not contain' },
           ]}
           value={operator}
-          onChange={setOperator}
+          onChange={next => {
+            if (
+              next === 'include' ||
+              next === 'exclude' ||
+              next === 'contains' ||
+              next === 'notContains'
+            )
+              setOperator(next);
+          }}
           allowDeselect={false}
           size="xs"
           mt="xs"
@@ -534,6 +621,7 @@ function AddFilter({
 }
 
 const NO_PINS: SearchFilterPin[] = [];
+const NO_TERMS: ToolbarSearchTerm[] = [];
 
 export const ActiveFilterPills = memo(function ActiveFilterPills({
   searchFilters,
@@ -543,12 +631,21 @@ export const ActiveFilterPills = memo(function ActiveFilterPills({
   dateTimeColumns = EMPTY_DATE_TIME_COLUMNS,
   fields,
   pins = NO_PINS,
+  toolbarTerms = NO_TERMS,
+  onToolbarTermChange,
+  onClearToolbarTerms,
   onPinsChange,
   ...flexProps
 }: {
   searchFilters: FilterStateHook;
   fields?: ReadonlyMap<string, string>;
   pins?: SearchFilterPin[];
+  toolbarTerms?: ToolbarSearchTerm[];
+  onToolbarTermChange?: (
+    previous: ToolbarSearchTerm | undefined,
+    next?: ToolbarSearchTerm,
+  ) => void;
+  onClearToolbarTerms?: () => void;
   onPinsChange?: (
     update: (previous: SearchFilterPin[]) => SearchFilterPin[],
   ) => void;
@@ -587,28 +684,35 @@ export const ActiveFilterPills = memo(function ActiveFilterPills({
   const formatTime = useFormatTime();
   const [paused, setPaused] = useState<PillItem[]>([]);
   const pills = useMemo(() => {
-    const active = flattenFilters(filters, { dateTimeColumns, formatTime });
+    const active = [
+      ...flattenFilters(filters, { dateTimeColumns, formatTime }),
+      ...toolbarTerms.map(termPill),
+    ];
     const retained = paused.filter(
       pill => !active.some(other => sameValue(pill, other)),
     );
     for (const pin of pins) {
-      const candidate: PillItem = {
-        field: pin.field,
-        value: String(pin.value),
-        rawValue: pin.value,
-        type: pin.excluded ? 'excluded' : 'included',
-        paused: pin.paused,
-        pin,
-      };
+      const candidate = pinPill(pin);
       const local = active.find(pill => sameValue(pill, candidate));
-      if (local && fields?.get(pin.field) === pin.columnType) {
+      if (
+        local &&
+        fields?.get(pin.term?.column ?? pin.field) === pin.columnType
+      ) {
         local.pin = pin;
       } else {
         retained.push({ ...candidate, outsideSearch: true });
       }
     }
     return [...active, ...retained];
-  }, [filters, dateTimeColumns, formatTime, paused, pins, fields]);
+  }, [
+    filters,
+    dateTimeColumns,
+    formatTime,
+    paused,
+    pins,
+    fields,
+    toolbarTerms,
+  ]);
   const [expanded, setExpanded] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const confirmTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -626,7 +730,8 @@ export const ActiveFilterPills = memo(function ActiveFilterPills({
 
   const removeSelection = (pill: PillItem) => {
     if (pill.outsideSearch || pill.paused) return;
-    if (pill.type === 'range') clearFilter(pill.field);
+    if (pill.term) onToolbarTermChange?.(pill.term);
+    else if (pill.type === 'range') clearFilter(pill.field);
     else if (pill.rawValue != null) {
       setFilterValue(
         pill.field,
@@ -661,7 +766,8 @@ export const ActiveFilterPills = memo(function ActiveFilterPills({
       if (!pill.paused) removeSelection(pill);
     } else if (pill.paused) {
       setPaused(previous => previous.filter(item => !sameValue(item, pill)));
-      handleAdd(pill.field, pill.rawValue, pill.type === 'excluded');
+      if (pill.term) onToolbarTermChange?.(undefined, pill.term);
+      else handleAdd(pill.field, pill.rawValue, pill.type === 'excluded');
     } else {
       setPaused(previous => [...previous, { ...pill, paused: true }]);
       removeSelection(pill);
@@ -669,7 +775,7 @@ export const ActiveFilterPills = memo(function ActiveFilterPills({
   };
 
   const handlePin = (pill: PillItem) => {
-    const columnType = fields?.get(pill.field);
+    const columnType = fields?.get(pill.term?.column ?? pill.field);
     if (!columnType || pill.rawValue == null) return;
     if (pill.pin) {
       changePin(pill.pin);
@@ -679,6 +785,7 @@ export const ActiveFilterPills = memo(function ActiveFilterPills({
             ...previous,
             { ...pill, pin: undefined, outsideSearch: false },
           ]);
+        else if (pill.term) onToolbarTermChange?.(undefined, pill.term);
         else handleAdd(pill.field, pill.rawValue, pill.type === 'excluded');
       }
       return;
@@ -691,13 +798,45 @@ export const ActiveFilterPills = memo(function ActiveFilterPills({
       excluded: pill.type === 'excluded',
       columnType,
       paused: pill.paused,
+      term: pill.term,
     };
     onPinsChange?.(previous =>
       previous.some(item => samePin(item, pin)) ? previous : [...previous, pin],
     );
   };
 
+  const replaceTerm = (pill: PillItem, next: ToolbarSearchTerm) => {
+    if (pill.pin)
+      changePin(pill.pin, {
+        term: next,
+        value: next.value,
+        excluded: termPill(next).type === 'excluded',
+      });
+    if (pill.paused && !pill.pin) {
+      setPaused(previous =>
+        previous.map(item =>
+          sameValue(item, pill) ? { ...termPill(next), paused: true } : item,
+        ),
+      );
+    } else if (!pill.outsideSearch) {
+      onToolbarTermChange?.(pill.term, next);
+    }
+  };
+
   const handleTogglePolarity = (pill: PillItem) => {
+    if (pill.term) {
+      const inverse = {
+        include: 'exclude',
+        exclude: 'include',
+        contains: 'notContains',
+        notContains: 'contains',
+      } as const;
+      replaceTerm(pill, {
+        ...pill.term,
+        operator: inverse[pill.term.operator],
+      });
+      return;
+    }
     if (pill.rawValue == null) return;
     const excluded = pill.type === 'excluded';
     if (pill.pin) changePin(pill.pin, { excluded: !excluded });
@@ -719,6 +858,10 @@ export const ActiveFilterPills = memo(function ActiveFilterPills({
   };
 
   const handleReplaceValue = (pill: PillItem, newValue: string) => {
+    if (pill.term) {
+      replaceTerm(pill, { ...pill.term, value: newValue });
+      return;
+    }
     if (pill.rawValue == null) return;
     const excluded = pill.type === 'excluded';
     if (pill.pin) changePin(pill.pin, { value: newValue });
@@ -752,12 +895,13 @@ export const ActiveFilterPills = memo(function ActiveFilterPills({
       confirmTimerRef.current = setTimeout(() => setConfirmClear(false), 2000);
       return;
     }
+    onClearToolbarTerms?.();
     clearAllFilters();
     setPaused([]);
     onPinsChange?.(() => []);
     setConfirmClear(false);
     clearTimeout(confirmTimerRef.current);
-  }, [confirmClear, clearAllFilters, onPinsChange]);
+  }, [confirmClear, clearAllFilters, onPinsChange, onClearToolbarTerms]);
 
   if (pills.length === 0 && !fields) {
     return null;
@@ -770,7 +914,8 @@ export const ActiveFilterPills = memo(function ActiveFilterPills({
     <Flex gap={4} px="sm" wrap="wrap" align="center" {...flexProps}>
       {visiblePills.map((pill, i) => {
         const incompatiblePin =
-          !!pill.pin && fields?.get(pill.field) !== pill.pin.columnType;
+          !!pill.pin &&
+          fields?.get(pill.term?.column ?? pill.field) !== pill.pin.columnType;
         const isInvalid =
           incompatiblePin || (invalidFields?.has(pill.field) ?? false);
         return (
@@ -791,14 +936,31 @@ export const ActiveFilterPills = memo(function ActiveFilterPills({
             onReplaceValue={value => handleReplaceValue(pill, value)}
             onTogglePause={() => handlePause(pill)}
             onTogglePin={
-              onPinsChange && fields?.has(pill.field) && pill.type !== 'range'
+              onPinsChange &&
+              fields?.has(pill.term?.column ?? pill.field) &&
+              pill.type !== 'range'
                 ? () => handlePin(pill)
                 : undefined
             }
           />
         );
       })}
-      {fields && <AddFilter fields={fields} onAdd={handleAdd} />}
+      {fields && (
+        <AddFilter
+          fields={fields}
+          onAdd={term => {
+            if (
+              term.path.length ||
+              term.operator === 'contains' ||
+              term.operator === 'notContains'
+            ) {
+              onToolbarTermChange?.(undefined, term);
+            } else {
+              handleAdd(term.column, term.value, term.operator === 'exclude');
+            }
+          }}
+        />
+      )}
       {!expanded && hiddenCount > 0 && (
         <Text
           size="xxs"

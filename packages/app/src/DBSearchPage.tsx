@@ -43,8 +43,10 @@ import {
   ChartConfigWithDateRange,
   DisplayType,
   Filter,
+  FilterSchema,
   isTraceSource,
   SourceKind,
+  type ToolbarSearchTerm,
   TSource,
 } from '@hyperdx/common-utils/dist/types';
 import {
@@ -112,6 +114,11 @@ import { SourceSelectControlled } from '@/components/SourceSelect';
 import { SQLInlineEditorControlled } from '@/components/SQLEditor/SQLInlineEditor';
 import { Tags } from '@/components/Tags';
 import { TimePicker } from '@/components/TimePicker';
+import {
+  buildToolbarSearchTerm,
+  getToolbarSearchTerm,
+  sameToolbarSearchTerm,
+} from '@/components/toolbarSearchTerm';
 import { IS_LOCAL_MODE } from '@/config';
 import {
   type Dashboard,
@@ -219,20 +226,7 @@ const SearchConfigSchema = z.object({
   where: z.string(),
   whereLanguage: z.enum(['sql', 'lucene']),
   orderBy: z.string(),
-  filters: z.array(
-    z.union([
-      z.object({
-        type: z.literal('sql_ast'),
-        operator: z.enum(['=', '<', '>', '>=', '<=', '!=']),
-        left: z.string(),
-        right: z.string(),
-      }),
-      z.object({
-        type: z.enum(['sql', 'lucene']),
-        condition: z.string(),
-      }),
-    ]),
-  ),
+  filters: z.array(FilterSchema),
 });
 
 type SearchConfigFromSchema = z.infer<typeof SearchConfigSchema>;
@@ -1220,7 +1214,7 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
     [sources, lastSelectedSourceId],
   );
 
-  const { control, setValue, reset, handleSubmit, formState } =
+  const { control, getValues, setValue, reset, handleSubmit, formState } =
     useForm<SearchConfigFromSchema>({
       values: {
         select: searchedConfig.select || '',
@@ -1426,10 +1420,13 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
   const debouncedSubmit = useDebouncedCallback(onSubmit, 1000);
   const handleSetFilters = useCallback(
     (filters: Filter[]) => {
-      setValue('filters', filters);
+      setValue('filters', [
+        ...filters,
+        ...getValues('filters').filter(getToolbarSearchTerm),
+      ]);
       debouncedSubmit();
     },
-    [debouncedSubmit, setValue],
+    [debouncedSubmit, getValues, setValue],
   );
 
   // Top-level column names for the active source, used to quote
@@ -1447,7 +1444,7 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
       new Map(
         inputSourceColumns
           ?.filter(column =>
-            /^(?:(?:Nullable|LowCardinality)\()*(?:String|FixedString|Enum|U?Int|Float|Decimal|UUID|IPv[46])/.test(
+            /^(?:(?:Nullable|LowCardinality)\()*(?:JSON|Map\(|String|FixedString|Enum|U?Int|Float|Decimal|UUID|IPv[46])/.test(
               column.type,
             ),
           )
@@ -1455,6 +1452,35 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
       ),
     [inputSourceColumns],
   );
+  const updateToolbarTerm = useCallback(
+    (previous: ToolbarSearchTerm | undefined, next?: ToolbarSearchTerm) => {
+      const filters = getValues('filters').filter(filter => {
+        const term = getToolbarSearchTerm(filter);
+        return !term || !previous || !sameToolbarSearchTerm(term, previous);
+      });
+      const nextType = next && toolbarFields.get(next.column);
+      if (
+        next &&
+        nextType &&
+        !filters.some(filter => {
+          const term = getToolbarSearchTerm(filter);
+          return term && sameToolbarSearchTerm(term, next);
+        })
+      ) {
+        filters.push(buildToolbarSearchTerm(next, nextType));
+      }
+      setValue('filters', filters, { shouldDirty: true });
+      debouncedSubmit();
+    },
+    [debouncedSubmit, getValues, setValue, toolbarFields],
+  );
+  const clearToolbarTerms = useCallback(() => {
+    setValue(
+      'filters',
+      getValues('filters').filter(filter => !getToolbarSearchTerm(filter)),
+    );
+    debouncedSubmit();
+  }, [debouncedSubmit, getValues, setValue]);
   const knownColumns = useMemo(
     () =>
       inputSourceColumns
@@ -1513,8 +1539,12 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
     [inputSourceObj?.kind, ensureSummaryField],
   );
 
+  const sidebarFilters = useMemo(
+    () => filters?.filter(filter => !getToolbarSearchTerm(filter)),
+    [filters],
+  );
   const searchFilters = useSearchPageFilterState({
-    searchQuery: filters ?? undefined,
+    searchQuery: sidebarFilters,
     onFilterChange: handleSetFilters,
     onFilterApplied: handleFilterApplied,
     dateTimeColumns,
@@ -1561,6 +1591,12 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
           if (savedSearchId == null || savedSearch?.source !== watchedSource) {
             setValue('select', '');
             setValue('orderBy', '');
+            setValue(
+              'filters',
+              getValues('filters').filter(
+                filter => !getToolbarSearchTerm(filter),
+              ),
+            );
             // Defer filter clearing: wait until the new source's columns load,
             // then keep filters whose root column exists on the new schema.
             pendingFilterReconcileRef.current = watchedSource ?? null;
@@ -1579,6 +1615,7 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
     }
   }, [
     watchedSource,
+    getValues,
     setValue,
     savedSearch,
     savedSearchId,
@@ -2632,6 +2669,12 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
           key={`${savedSearchId ?? 'search'}:${inputSource ?? ''}`}
           searchFilters={searchFilters}
           fields={dashboard ? undefined : toolbarFields}
+          toolbarTerms={filters?.flatMap(filter => {
+            const term = getToolbarSearchTerm(filter);
+            return term ? [term] : [];
+          })}
+          onToolbarTermChange={updateToolbarTerm}
+          onClearToolbarTerms={clearToolbarTerms}
           pins={dashboard ? NO_SEARCH_PINS : searchPins}
           onPinsChange={!dashboard && pinOwner ? updateSearchPins : undefined}
           chartConfig={filtersChartConfig}
