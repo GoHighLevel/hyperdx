@@ -509,7 +509,10 @@ function AddFilter({
   const columnType = field ? (fields.get(field) ?? '') : '';
   const allowPath =
     /^(?:JSON|Map\(|(?:(?:Nullable|LowCardinality)\()*String)/.test(columnType);
-  const requirePath = /^(?:JSON|Map\()/.test(columnType);
+  const isJson = columnType.startsWith('JSON');
+  const isSubstring = operator === 'contains' || operator === 'notContains';
+  const searchWholeJson = isJson && isSubstring;
+  const requirePath = columnType.startsWith('Map(') || (isJson && !isSubstring);
   const path =
     allowPath && pathInput.trim()
       ? pathInput.split('.').map(key => key.trim())
@@ -562,6 +565,11 @@ function AddFilter({
           <TextInput
             label="JSON or map field path"
             placeholder="request.path"
+            description={
+              searchWholeJson
+                ? 'Leave blank to search keys and values'
+                : undefined
+            }
             required={requirePath}
             value={pathInput}
             onChange={event => setPathInput(event.currentTarget.value)}
