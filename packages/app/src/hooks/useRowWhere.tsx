@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from 'react';
 import MD5 from 'crypto-js/md5';
+import SHA256 from 'crypto-js/sha256';
 import SqlString from 'sqlstring';
 import z from 'zod';
 import {
@@ -12,6 +13,7 @@ import { aliasMapToWithClauses } from '@hyperdx/common-utils/dist/core/utils';
 import { WithClauseSchema } from '@hyperdx/common-utils/dist/types';
 
 const MAX_STRING_LENGTH = 512;
+const MAX_INLINE_MAP_LENGTH = 4096;
 
 // Type for WITH clause entries, derived from ChartConfig's with property
 export type WithClause = z.infer<typeof WithClauseSchema>;
@@ -32,6 +34,31 @@ type ColumnWithMeta = ColumnMetaType & {
   valueExpr: string;
   jsType: JSDataType | null;
 };
+
+function fingerprintStringMap(value: string): string | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return undefined;
+  }
+  if (parsed == null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return undefined;
+  }
+
+  const entries: [string, unknown][] = Object.entries(parsed);
+  const hash = (input: string) => SHA256(input).toString().toUpperCase();
+  const entryHashes: string[] = [];
+  for (const [key, entryValue] of entries) {
+    if (typeof entryValue !== 'string') {
+      return undefined;
+    }
+    entryHashes.push(hash(key) + hash(entryValue));
+  }
+
+  // Hash keys and values separately to avoid depending on JSON escaping or key order.
+  return hash(entryHashes.sort().join(''));
+}
 
 export function processRowToWhereClause(
   row: Record<string, any>,
@@ -86,8 +113,20 @@ export function processRowToWhereClause(
             SqlString.raw(valueExpr),
             value,
           ]);
-        case JSDataType.Array:
         case JSDataType.Map:
+        case JSDataType.Array:
+          if (
+            jsType === JSDataType.Map &&
+            /^Map\(String,\s*String\)$/.test(chType) &&
+            typeof value === 'string' &&
+            value.length > MAX_INLINE_MAP_LENGTH
+          ) {
+            const fingerprint = fingerprintStringMap(value);
+            if (fingerprint != null) {
+              const entryHashes = `arrayMap((k, v) -> concat(hex(SHA256(k)), hex(SHA256(v))), mapKeys(${valueExpr}), mapValues(${valueExpr}))`;
+              return `hex(SHA256(arrayStringConcat(arraySort(${entryHashes}))))=${SqlString.escape(fingerprint)}`;
+            }
+          }
           return SqlString.format(`?=JSONExtract(?, ?)`, [
             SqlString.raw(valueExpr),
             value,
