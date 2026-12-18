@@ -177,6 +177,39 @@ describe('processRowToWhereClause', () => {
     );
   });
 
+  it('keeps large string-map row lookups small and distinguishes payloads', () => {
+    const columns = new Map([
+      [
+        'payload',
+        {
+          name: 'payload',
+          type: 'Map(String, String)',
+          valueExpr: 'json_payload',
+          jsType: JSDataType.Map,
+        },
+      ],
+    ]);
+    const body = 'a'.repeat(675_000);
+    const first = processRowToWhereClause(
+      { payload: { body, 日本語: 'a/b\\c' } },
+      columns,
+    );
+    const reordered = processRowToWhereClause(
+      { payload: JSON.stringify({ 日本語: 'a/b\\c', body }) },
+      columns,
+    );
+    const other = processRowToWhereClause(
+      { payload: { body: body + 'x', 日本語: 'a/b\\c' } },
+      columns,
+    );
+
+    expect(first.length).toBeLessThan(512);
+    expect(first).toMatch(/mapKeys\(json_payload\)/);
+    expect(first).not.toContain('JSONExtract');
+    expect(first).toBe(reordered);
+    expect(first).not.toBe(other);
+  });
+
   it.each([
     [
       'Map(String, String)',
