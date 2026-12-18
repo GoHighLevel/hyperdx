@@ -55,6 +55,19 @@ describe('DBRowSidePanelErrorState', () => {
     mockUseTableMetadata.mockReturnValue({ data: { isPointerTable: true } });
   });
 
+  it('bounds oversized gateway error bodies without interpreting HTML', () => {
+    renderErrorState(
+      new Error(
+        '<html>413 Request Entity Too Large</html>' + 'x'.repeat(1_000_000),
+      ),
+    );
+    const preview = screen.getByRole('region', {
+      name: 'Error text (truncated)',
+    });
+    expect(preview.textContent!.length).toBe(20_000);
+    expect(preview.querySelector('html')).toBeNull();
+  });
+
   it('renders the raw error message and sent query for a ClickHouse error', () => {
     const error = new ClickHouseQueryError(
       'There is no column with name Foo',

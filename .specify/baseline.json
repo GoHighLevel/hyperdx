@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "kind": "existing",
+  "status": "ready",
+  "requirements": {
+    "purpose": "HyperDX provides log, trace, metric and session investigation backed by ClickHouse.",
+    "users": "Engineers investigating telemetry through the existing log search and row-detail interfaces.",
+    "scope": "Repair oversized diagnostic rendering and verify the existing large-map row lookup PR; inspect related list and stale-result behavior. Draft pull requests only.",
+    "constraints": "Preserve tenant scoping, full diagnostic-copy access, current UI controls, and unrelated work. No merges, deployments, production configuration changes or request-limit increases.",
+    "success": "Large synthetic SQL and HTML error payloads render with bounded work, normal previews remain unchanged, full content remains available, and focused regressions pass. Existing PR row fingerprints must preserve correct selection. Live fixes remain unverified until separately authorized deployment."
+  },
+  "requirements_basis": "User request on 18 December 2026 to fix observed browser lag, nginx 413 and ClickHouse maximum-query-size failures and raise PRs only; existing project AGENTS.md and architecture guide.",
+  "current_state": "Existing Next.js frontend and ClickHouse backend. Browser CPU pressure and oversized lookup errors observed in production. PR #34 proposes compact string-map predicates and was independently checked. Bounded SQL/error previews are implemented and locally verified with synthetic data; full app typecheck is not passing in the reused dependency environment. Neither change was merged or deployed by this task.",
+  "documents": [
+    "AGENTS.md",
+    "agent_docs/architecture.md",
+    "agent_docs/ui-interaction-memory.md"
+  ],
+  "sources": [
+    {
+      "path": "AGENTS.md",
+      "sha256": "3dab8e3d693bba5eabfefd40f7c4a1f23d31c3b2d5f6559cacc3b18040f619d9"
+    },
+    {
+      "path": "agent_docs/architecture.md",
+      "sha256": "97a26bd0a1ee0dcc5c40bf146f9bec3ae262cc390dfbce6a1cf5a7dcb81e3199"
+    },
+    {
+      "path": "agent_docs/ui-interaction-memory.md",
+      "sha256": "4339b3b7a6f1d4c25055bfa1b84c9751b594bbe37b370c98de5aaaf2f702f825"
+    }
+  ],
+  "blocking_questions": []
+}
