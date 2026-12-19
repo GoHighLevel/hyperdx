@@ -72,10 +72,21 @@ normal and was not treated as a configuration defect.
 The first isolated Map-index proposals did not prune data. ClickHouse 26.6
 rewrites Map lookups to subcolumn access; an index on the original Map lookup can
 miss the executed expression. Both the failed proposals and the final verified
-expression must be considered when reviewing the paired migration. No production
+expression must be considered when reviewing the operational SQL. No production
 setting is changed to disable that optimizer.
 
-The corrected migration adds bloom filters on
+The one-time index SQL is versioned separately in
+[`operations/clickhouse/one-off/20261219-add-search-indexes.sql`](../operations/clickhouse/one-off/20261219-add-search-indexes.sql).
+It is not part of the Helm repository, a Helm hook or an application-startup
+migration. The root `.dockerignore` excludes this directory from image build
+contexts; production Dockerfile copy paths do not include it. The SQL remains
+manual and requires separate production execution/backfill authorization.
+The relocation preserved the SQL SHA-256 recorded below. A minimal local Docker
+build using this exact `.dockerignore` and `COPY .` included an ordinary sentinel
+file and excluded the operational SQL. This verifies the build-context rule;
+it does not replace the still-blocked full production-image build.
+
+The corrected SQL adds bloom filters on
 `getSubcolumn(json_payload, 'key_payload.headers.cf-connecting-ip')` and
 `getSubcolumn(json_payload, 'key_message')`. In the eight-branch synthetic fixture,
 both equality searches preserved all 16 results and reduced reads from 200,048
