@@ -17,6 +17,7 @@ import {
   extractSettingsClauseFromEnd,
   getFirstTimestampValueExpression,
   hasPositiveSeriesLimit,
+  isTimestampExpressionInFirstOrderBy,
   joinQuerySettings,
   optimizeTimestampValueExpression,
   parseToStartOfFunction,
@@ -1684,15 +1685,49 @@ function renderLimit(
   return chSql`${{ Int32: chartConfig.limit.limit }}${offset}`;
 }
 
-function renderSettings(
+async function renderSettings(
   chartConfig: BuilderChartConfigWithOptDateRangeEx,
   querySettings: QuerySettings | undefined,
+  metadata: Metadata,
 ) {
   const querySettingsJoined = joinQuerySettings(querySettings);
+  const explicitSettings = `${chartConfig.settings?.sql ?? ''} ${querySettingsJoined ?? ''}`;
+  let orderedReadSettings = chSql``;
+  if (
+    chartConfig.displayType === DisplayType.Search &&
+    !isUsingGroupBy(chartConfig) &&
+    !isUsingGranularity(chartConfig) &&
+    chartConfig.limit?.limit != null &&
+    chartConfig.limit.limit > 0 &&
+    chartConfig.dateRange != null &&
+    isTimestampExpressionInFirstOrderBy({
+      ...chartConfig,
+      dateRange: chartConfig.dateRange,
+    }) &&
+    !/\bread_in_order_use_virtual_row(?:_per_block)?\b/i.test(
+      explicitSettings,
+    ) &&
+    (await metadata
+      .getSetting({
+        connectionId: chartConfig.connection,
+        settingName: 'read_in_order_use_virtual_row_per_block',
+      })
+      .catch(() => {
+        console.warn(
+          'Unable to detect ordered-read support; retaining server defaults.',
+        );
+        return undefined;
+      })) != null
+  ) {
+    // Read newest relevant parts first instead of buffering all matching parts.
+    // Detect support so older servers keep their existing execution strategy.
+    orderedReadSettings = chSql`read_in_order_use_virtual_row = 1, read_in_order_use_virtual_row_per_block = 1`;
+  }
 
   return concatChSql(', ', [
     chSql`${chartConfig.settings ?? ''}`,
     chSql`${querySettingsJoined ?? ''}`,
+    orderedReadSettings,
   ]);
 }
 
@@ -3133,7 +3168,7 @@ export async function renderChartConfig(
   // TODO: WITH FILL (gap-filling for time buckets) was removed as dead code; it
   // broke heatmaps and some charts. Reintroduce a fill renderer if we revisit this.
   const limit = renderLimit(chartConfig);
-  const settings = renderSettings(chartConfig, querySettings);
+  const settings = await renderSettings(chartConfig, querySettings, metadata);
 
   const seriesCap = await renderSeriesLimitCte(chartConfig, metadata, {
     from,

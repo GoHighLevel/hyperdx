@@ -1,6 +1,7 @@
 import lucene from '@hyperdx/lucene';
 import { chunk } from 'lodash';
 import SqlString from 'sqlstring';
+import { z } from 'zod';
 
 import {
   ColumnMeta,
@@ -28,6 +29,7 @@ import { UseTextIndex } from '@/types';
 
 /** Max number of tokens to pass to hasAllTokens(), which supports up to 64 tokens as of ClickHouse v25.12. */
 const HAS_ALL_TOKENS_CHUNK_SIZE = 50;
+const ipAddressSchema = z.string().ip();
 
 /**
  * Sequences the lucene grammar can't parse, placeholder-encoded before
@@ -1732,7 +1734,11 @@ export class CustomSchemaSQLSerializerV2 extends SQLSerializer {
           // Keep phrase verification, wildcards and oversized token batches on
           // their existing paths.
           const tokenOnlyTerm =
-            textIndexFromView && !/\s/.test(term) && tokenBatches.length === 1;
+            textIndexFromView &&
+            !/\s/.test(term) &&
+            tokenBatches.length === 1 &&
+            // IP octets or IPv6 groups appearing separately are not an address match.
+            !ipAddressSchema.safeParse(term).success;
           const hasAllTokensExpressions = tokenBatches.map(batch => {
             const needle = tokenOnlyTerm ? term : batch.join(' ');
             return textIndexHasLower
