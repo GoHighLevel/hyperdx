@@ -9,7 +9,7 @@ import {
   isTraceSource,
   TSource,
 } from '@hyperdx/common-utils/dist/types';
-import { Alert, Anchor, Button, Code, Modal, Stack, Text } from '@mantine/core';
+import { Alert, Anchor, Button, Modal, Stack, Text } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { IconAlertTriangle } from '@tabler/icons-react';
 
@@ -18,6 +18,7 @@ import { useTableMetadata } from '@/hooks/useMetadata';
 import { useBrandDisplayName } from '@/theme/ThemeProvider';
 
 import { TableSourceForm } from './Sources/SourceForm';
+import BoundedTextPreview from './BoundedTextPreview';
 import { SQLPreview } from './ChartSQLPreview';
 
 const SelectStar = () => (
@@ -108,16 +109,7 @@ export function DBRowSidePanelErrorState({
         <Text size="sm" mt={10}>
           Error Message:
         </Text>
-        <Code
-          flex={1}
-          block
-          style={{
-            whiteSpace: 'pre-wrap',
-            maxWidth: '100%',
-          }}
-        >
-          {error.message}
-        </Code>
+        <BoundedTextPreview text={error.message} />
         {error instanceof ClickHouseQueryError && (
           <>
             <Text size="sm" ta="center">

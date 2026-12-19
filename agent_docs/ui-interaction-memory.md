@@ -441,6 +441,84 @@ grid dragging together. Local shared-component screenshots cover both brands
 and light/dark themes; full dashboard and staging integration remain release
 checks. This does not constitute a screen-reader or measured contrast audit.
 
+## Oversized diagnostic previews — 2026-12-18
+
+An expanded log row can generate a large lookup predicate when its identity
+includes a serialized map. This can exceed the gateway body limit (HTTP 413) or
+ClickHouse query-size limit. Rendering the resulting SQL and error text is a
+separate browser workload: `SQLPreview` previously sent the whole statement to
+the formatter and CodeMirror, and both error consumers mounted the full message.
+
+The lookup change already exists in PR #34
+(`3844694f7851c5b4c824b74a20ac8cf56ad9b674`) and is not duplicated here. Its
+large string-map fingerprint retains other row identity predicates. Independent
+verification passed 80 lookup/table tests and a synthetic read-only ClickHouse
+check: original and reordered Unicode maps matched the expected digest; changed
+values did not. This does not establish the performance of a broad historical
+scan or cover every possible ClickHouse type.
+
+`BoundedTextPreview` now owns a 20,000 UTF-16-code-unit / 500-line preview
+limit, safe literal rendering, keyboard-focusable scrolling, full-content
+actions and action status. `SQLPreview` applies the limit before formatting or
+mounting the editor; ordinary SQL retains the existing editor. Row and chart
+errors reuse the same component. Existing Mantine controls and theme tokens
+remain the owners of appearance. No gateway or ClickHouse limits are increased.
+
+Historical evidence from 2026-12-18, before the test removal noted below:
+
+- Regression first failed against the original SQL preview; all 88 tests across
+  seven preview, pagination and live-query suites passed. These included full
+  UTF-8 download content, HTML treated as text, clipping boundaries and
+  clipboard result reporting. Existing stale-response guards passed; no unproven
+  query identity change was made.
+- The real shared components were bundled into a local synthetic fixture and
+  exercised in Firefox. A five-million-character SQL preview remained bounded,
+  another button responded, and the downloaded file exactly matched all
+  5,000,009 original bytes. Multiline input clipped at 500 lines. HTML remained
+  literal, and keyboard Tab reached the scroll region with visible focus.
+- Targeted ESLint with the repository configuration passed after supplying two
+  missing declared lint packages in ignored local tooling. No dependency
+  manifest or lockfile changed. Full app typechecking did not pass in the reused
+  dependency environment (missing Storybook types and stale shared declarations,
+  among other diagnostics); it reported no errors in the changed components.
+- Claude's sanitized single-step design review was APPROVED, consultation
+  `fd3f172978b4448cba5462ea74e8f496`. This is prose review, not source or visual
+  inspection. Screenshots were inspected locally in the task session.
+
+Limits: the local fixture is not the authenticated deployed application. No
+production fix, Chromium check, screen-reader audit, measured long-task budget,
+full production build or full-app typecheck pass is claimed. Large maps are
+still fetched by the search projection for summary and row identity; browser
+hashing and payload transfer can still be expensive. Addressing that safely
+requires a separate server-projected identity and lazy-detail design rather than
+discarding identity fields. The source commit behind the running custom image
+could not be resolved locally, so exact deployed-source parity remains
+unverified.
+
+After an authorized release, repeat the original failing row expansion and
+monitor query request size, HTTP 413/query-size errors and browser main-thread
+responsiveness. Rollback is a revert of the preview change; it has no schema,
+data, infrastructure or retention changes. This work is PR-only, not deployed.
+
+### PR #35 update — 2026-12-19
+
+Synced the branch with `stg`, including merged PR #34 (`e2a56dde`). At the
+owner's request, removed the four new component test files and the one case
+added to the existing row-error suite. Existing tests and CI configuration are
+unchanged relative to `stg`. The earlier test counts are historical evidence,
+not a claim that the removed suites remain in this PR.
+
+Added the repository's testing rule to `AGENTS.md`: use direct app verification
+and existing checks for small UI changes; justify any new automated test with
+a concrete uncovered failure or material risk. Do not add a test per source
+file, duplicate implementation details or build unnecessary mock-heavy suites.
+
+Rebuilt and exercised the real preview components in the local Firefox fixture:
+normal SQL loaded; large SQL stayed bounded and the responsiveness button
+worked; the 4.8 MB download completed; multiline and literal HTML previews
+remained bounded; keyboard focus reached the error region. This is component
+fixture verification, not authenticated full-app or deployed verification.
+
 ## Installed workflow
 
 - Shared skill: `~/.agents/skills/hyperdx-ui-regression-memory/SKILL.md`.
