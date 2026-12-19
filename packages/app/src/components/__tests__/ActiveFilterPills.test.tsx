@@ -113,6 +113,55 @@ describe('ActiveFilterPills', () => {
     );
   });
 
+  it.each([
+    ['Contains', 'contains'],
+    ['Does not contain', 'notContains'],
+  ])(
+    'adds %s across a whole JSON column with an empty path',
+    async (label, operator) => {
+      jest.useRealTimers();
+      const user = userEvent.setup();
+      const onToolbarTermChange = jest.fn();
+      renderWithMantine(
+        <ActiveFilterPills
+          searchFilters={makeSearchFilters({})}
+          chartConfig={CHART_CONFIG}
+          fields={new Map([['payload', 'JSON']])}
+          onToolbarTermChange={onToolbarTermChange}
+        />,
+      );
+
+      await user.click(screen.getByRole('button', { name: 'Add filter' }));
+      await user.click(await screen.findByLabelText('Field'));
+      fireEvent.click(
+        await screen.findByRole('option', { name: 'payload', hidden: true }),
+      );
+      await user.type(screen.getByLabelText('Value'), 'index-worker');
+      expect(
+        screen.getByRole('button', { name: 'Apply filter', hidden: true }),
+      ).toBeDisabled();
+
+      await user.click(
+        screen.getByLabelText('Operator', { selector: 'input' }),
+      );
+      fireEvent.click(
+        await screen.findByRole('option', { name: label, hidden: true }),
+      );
+      const apply = screen.getByRole('button', {
+        name: 'Apply filter',
+        hidden: true,
+      });
+      expect(apply).toBeEnabled();
+      fireEvent.click(apply);
+      expect(onToolbarTermChange).toHaveBeenCalledWith(undefined, {
+        column: 'payload',
+        path: [],
+        operator,
+        value: 'index-worker',
+      });
+    },
+  );
+
   it('adds a Does not contain filter on a nested JSON field', async () => {
     jest.useRealTimers();
     const user = userEvent.setup();

@@ -590,6 +590,7 @@ export default function AppNav({ fixed = false }: { fixed?: boolean }) {
           )}
           <AppNavUserMenu
             showTeamSettings={canManageShared}
+            showPersonalApiSettings={!!meData && !canManageShared}
             userName={meData?.name}
             teamName={meData?.team?.name}
             onClickUserPreferences={openUserPreferences}
