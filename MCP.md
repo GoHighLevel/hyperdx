@@ -12,6 +12,21 @@ data sources directly.
 - A **Personal API access key** — find yours in the HyperDX UI under **Team
   Settings > API keys > Personal API access key**
 
+Developers can open **API & Agents** from the account menu. Administrators use
+**Team Settings > API & Agents**. Both use their own personal access key;
+developer access does not grant team administration permissions.
+
+The connection panel generates distinct client aliases for these deployments:
+
+| Deployment URL                                  | MCP client alias   | Codex token variable          |
+| ----------------------------------------------- | ------------------ | ----------------------------- |
+| `https://hyperdx.platform.prd.msgsndr.net`      | `hyperdx-prd-usc1` | `HYPERDX_PRD_USC1_ACCESS_KEY` |
+| `https://hyperdx-use1.platform.stg.msgsndr.net` | `hyperdx-stg-use1` | `HYPERDX_STG_USE1_ACCESS_KEY` |
+
+Other deployments keep the `clickstack` alias used in the examples below.
+Existing client installations are not renamed automatically. MCP tool names and
+server authorization remain unchanged.
+
 > **Note:** HyperDX v1 ([hyperdx.io](https://hyperdx.io)) does not yet support
 > the MCP server. The documentation below applies to self-hosted HyperDX v2
 > (Free and Enterprise).
