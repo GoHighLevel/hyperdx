@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import cx from 'classnames';
 import {
   TableMetadata,
@@ -46,16 +46,19 @@ import {
   IconSearch,
   IconShadow,
   IconSitemap,
+  IconX,
 } from '@tabler/icons-react';
 
 import { IS_CLICKHOUSE_BUILD } from '@/config';
 import {
   useColumns,
+  useGetValueCounts,
   useGetValuesDistribution,
   useJsonColumns,
   useTableMetadata,
 } from '@/hooks/useMetadata';
 import useResizable from '@/hooks/useResizable';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { usePinnedFiltersApi } from '@/pinnedFilters';
 import {
   FilterStateHook,
@@ -63,21 +66,27 @@ import {
   usePinnedFilters,
 } from '@/searchFilters';
 import { useSource } from '@/source';
+import { useDeveloperUI } from '@/useDeveloperUI';
+import { usePermissions } from '@/usePermissions';
 import { useLocalStorage } from '@/utils';
 
 import { FilterSettingsPanel } from './DBSearchPageFilters/FilterSettingsPopover';
 import { useFetchFacets } from './DBSearchPageFilters/hooks';
 import { NestedFilterGroup } from './DBSearchPageFilters/NestedFilterGroup';
+import { sharedFilterFieldsForColumns } from './DBSearchPageFilters/personalFilterDefaults';
 import {
   PinShareIndicator,
   PinShareMenu,
 } from './DBSearchPageFilters/PinShareMenu';
 import { SharedFiltersSection } from './DBSearchPageFilters/SharedFilters';
 import {
+  filterKeyPath,
   getFilterStateEntry,
   groupFacetsByBaseName,
   toQuotedClickHouseKeyExpression,
 } from './DBSearchPageFilters/utils';
+import SummaryFieldButton from './LogSummaryDemo/SummaryFieldButton';
+import FilterLogCount from './FilterLogCount';
 
 import resizeStyles from '@styles/ResizablePanel.module.scss';
 import classes from '@styles/SearchPage.module.scss';
@@ -91,16 +100,37 @@ const SHOW_MORE_MAX_VALUES_DISPLAYED = 50;
 // This function will clean json string attributes specifically. It will turn a string like
 // 'toString(ResourceAttributes.`hdx`.`sdk`.`version`)' into 'ResourceAttributes.hdx.sdk.version'.
 export function cleanedFacetName(key: string): string {
-  if (key.startsWith('toString')) {
-    return key
-      .slice('toString('.length, key.length - 1)
-      .split('.')
-      .map(str =>
-        str.startsWith('`') && str.endsWith('`') ? str.slice(1, -1) : str,
-      )
-      .join('.');
+  return filterKeyPath(key)
+    .join('.')
+    .replace(/`([^`]+)`/g, '$1');
+}
+
+export function mergeJsonFacets(
+  facets: { key: string; value: (string | boolean)[] }[],
+  jsonColumns: string[],
+) {
+  const mergedFacets = new Map<
+    string,
+    { key: string; value: (string | boolean)[] }
+  >();
+  for (const facet of facets) {
+    const key = normalizeJsonFacetKey(facet.key, jsonColumns);
+    const existing = mergedFacets.get(key);
+    if (!existing) {
+      mergedFacets.set(key, { key, value: [...facet.value] });
+      continue;
+    }
+    for (const value of facet.value) {
+      if (!existing.value.includes(value)) existing.value.push(value);
+    }
   }
-  return key;
+  return Array.from(mergedFacets.values());
+}
+
+export function normalizeJsonFacetKey(key: string, jsonColumns: string[]) {
+  return jsonColumns.some(column => key.startsWith(`${column}.`))
+    ? `toString(${key})`
+    : key;
 }
 
 /** Value-level pin callbacks and state (personal + shared). */
@@ -133,6 +163,12 @@ type FilterCheckboxProps = {
   className?: string;
   percentage?: number;
   isPercentageLoading?: boolean;
+  showLogCounts?: boolean;
+  logCount?: string;
+  isCountLoading?: boolean;
+  isCountPartial?: boolean;
+  countError?: boolean;
+  countedTo?: number;
 };
 
 const TextButton = ({
@@ -205,6 +241,12 @@ const FilterCheckbox = ({
   className,
   percentage,
   isPercentageLoading,
+  showLogCounts,
+  logCount,
+  isCountLoading,
+  isCountPartial,
+  countError,
+  countedTo,
 }: FilterCheckboxProps) => {
   const [pinMenuOpened, setPinMenuOpened] = useState(false);
   const testIdPrefix = `filter-checkbox-${columnName}-${label}`;
@@ -228,6 +270,7 @@ const FilterCheckbox = ({
       >
         <Checkbox
           checked={!!value}
+          aria-label={label}
           size={13 as any}
           onChange={() => {
             // taken care by the onClick in the group
@@ -264,6 +307,16 @@ const FilterCheckbox = ({
             >
               {label || <span className="fst-italic">(empty)</span>}
             </Text>
+            {showLogCounts && (
+              <FilterLogCount
+                count={logCount}
+                loading={isCountLoading}
+                partial={isCountPartial}
+                error={countError}
+                countedTo={countedTo}
+                testId={`filter-count-${columnName}-${label}`}
+              />
+            )}
             {percentage != null && (
               <FilterPercentage
                 percentage={percentage}
@@ -384,6 +437,8 @@ type SelectedValues = {
 };
 
 export type FilterGroupProps = {
+  queryEnabled?: boolean;
+  summarySourceId?: string;
   name: string;
   options: { value: string | boolean; label: string }[];
   optionsLoading?: boolean;
@@ -399,8 +454,10 @@ export type FilterGroupProps = {
   onLoadMore: (key: string) => void;
   loadMoreLoading: boolean;
   hasLoadedMore: boolean;
+  onExpand?: VoidFunction;
   isDefaultExpanded?: boolean;
   showFilterCounts?: boolean;
+  showLogCounts?: boolean;
   'data-testid'?: string;
   chartConfig: BuilderChartConfigWithDateRange;
   isLive?: boolean;
@@ -432,6 +489,7 @@ const FilterGroupBody = ({
   isLive,
   distributionKey,
   showDistributions,
+  showLogCounts,
   onDistributionError,
   onFetchingDistributionChange,
 }: {
@@ -453,6 +511,7 @@ const FilterGroupBody = ({
   isLive?: boolean;
   distributionKey?: string;
   showDistributions: boolean;
+  showLogCounts: boolean;
   onDistributionError: () => void;
   onFetchingDistributionChange: (isFetching: boolean) => void;
 }) => {
@@ -488,6 +547,9 @@ const FilterGroupBody = ({
     data: distributionData,
     isFetching: isFetchingDistribution,
     error: distributionError,
+    inspectedRows,
+    inspectedFrom,
+    inspectedTo,
   } = useGetValuesDistribution(
     {
       chartConfig: { ...chartConfig, dateRange },
@@ -534,29 +596,41 @@ const FilterGroupBody = ({
     ];
   }, [options, selectedValues]);
 
+  const countValues = useMemo(
+    () => augmentedOptions.map(option => String(option.value)),
+    [augmentedOptions],
+  );
+  const {
+    data: logCounts,
+    isFetching: isFetchingCounts,
+    error: countsError,
+    isPartial: isCountsPartial,
+    countedTo,
+    refetch: refetchCounts,
+  } = useGetValueCounts({
+    chartConfig,
+    key: distributionKey || name,
+    values: countValues,
+    enabled: showLogCounts,
+    isLive,
+  });
+
   const displayedItemLimit = shouldShowMore
     ? SHOW_MORE_MAX_VALUES_DISPLAYED
     : INITIAL_MAX_VALUES_DISPLAYED;
 
   // Options matching search, sorted appropriately
   const sortedMatchingOptions = useMemo(() => {
-    // When searching, sort alphabetically
-    if (search) {
-      return augmentedOptions
-        .filter(option => {
-          return (
-            option.value &&
-            option.label.toLowerCase().includes(search.toLowerCase())
-          );
-        })
-        .toSorted((a, b) =>
-          a.label.localeCompare(b.label, undefined, { numeric: true }),
-        );
-    }
+    const matchingOptions = search
+      ? augmentedOptions.filter(option =>
+          option.label.toLowerCase().includes(search.toLowerCase()),
+        )
+      : augmentedOptions;
 
-    // When not searching, sort by personal pinned, shared pinned, selected,
-    // distribution, then alphabetically
-    return augmentedOptions.toSorted((a, b) => {
+    return matchingOptions.toSorted((a, b) => {
+      if (search) {
+        return a.label.localeCompare(b.label, undefined, { numeric: true });
+      }
       const aPinned = isPinned(a.value);
       const aShared = isSharedPinned?.(a.value) ?? false;
       const aIncluded = selectedValues.included.has(a.value);
@@ -582,6 +656,16 @@ const FilterGroupBody = ({
       if (aExcluded && !bExcluded) return -1;
       if (!aExcluded && bExcluded) return 1;
 
+      if (showLogCounts && logCounts) {
+        const aCount = BigInt(logCounts.get(String(a.value)) ?? '-1');
+        const bCount = BigInt(logCounts.get(String(b.value)) ?? '-1');
+        return aCount === bCount
+          ? a.label.localeCompare(b.label, undefined, { numeric: true })
+          : aCount > bCount
+            ? -1
+            : 1;
+      }
+
       // Then sort by estimated percentage of rows with this value, if available
       const aPercentage = distributionData?.get(a.value.toString()) ?? 0;
       const bPercentage = distributionData?.get(b.value.toString()) ?? 0;
@@ -599,6 +683,8 @@ const FilterGroupBody = ({
     isSharedPinned,
     selectedValues.included,
     selectedValues.excluded,
+    showLogCounts,
+    logCounts,
     distributionData,
   ]);
 
@@ -639,6 +725,46 @@ const FilterGroupBody = ({
 
   return (
     <Stack gap={0}>
+      {showDistributions && inspectedRows != null && (
+        <Text
+          size="xxs"
+          px="xs"
+          pb={4}
+          c="var(--color-text-muted)"
+          role="status"
+        >
+          Distribution of {inspectedRows.toLocaleString()} inspected logs
+          {inspectedFrom && inspectedTo
+            ? ` · ${inspectedFrom} – ${inspectedTo}`
+            : ''}
+          {' · Not a full-range estimate'}
+        </Text>
+      )}
+      {showLogCounts &&
+        (isFetchingCounts || isCountsPartial || countsError) && (
+          <Group gap="xs" px="xs" pb={4}>
+            <Text size="xxs" c="var(--color-text-muted)" role="status">
+              {countsError
+                ? logCounts
+                  ? 'Counting stopped · results retained'
+                  : 'Counts unavailable'
+                : isCountsPartial
+                  ? 'Counts so far · counting older logs'
+                  : logCounts
+                    ? 'Updating counts'
+                    : 'Counting matching logs'}
+            </Text>
+            {countsError && (
+              <Button
+                variant="secondary"
+                size="compact-xs"
+                onClick={() => void refetchCounts()}
+              >
+                Retry counts
+              </Button>
+            )}
+          </Group>
+        )}
       {augmentedOptions.length > 5 && (
         <div className="px-2 pb-2">
           <TextInput
@@ -682,6 +808,12 @@ const FilterGroupBody = ({
             onSharedPinClick ? () => onSharedPinClick(option.value) : undefined
           }
           isPercentageLoading={isFetchingDistribution}
+          showLogCounts={showLogCounts}
+          logCount={logCounts?.get(String(option.value))}
+          isCountLoading={isFetchingCounts}
+          isCountPartial={isCountsPartial}
+          countError={!!countsError}
+          countedTo={countedTo}
           percentage={
             showDistributions && distributionData
               ? (distributionData.get(option.value.toString()) ?? 0)
@@ -764,6 +896,8 @@ const FilterGroupBody = ({
 };
 
 type FilterGroupActionsProps = {
+  summarySourceId?: string;
+  summaryFieldPath: string;
   name: string;
   hasRange: boolean;
   showDistributions: boolean;
@@ -779,6 +913,8 @@ type FilterGroupActionsProps = {
   onClearClick: VoidFunction;
 };
 function FilterGroupActions({
+  summarySourceId,
+  summaryFieldPath,
   name,
   hasRange,
   showDistributions,
@@ -793,40 +929,49 @@ function FilterGroupActions({
   onToggleSharedFieldPin,
   onClearClick,
 }: FilterGroupActionsProps) {
+  const { canManageShared } = usePermissions();
   return (
     <Group gap={0} wrap="nowrap">
       {!hasRange && (
         <>
-          <Tooltip
-            label={
-              showDistributions ? 'Hide Distribution' : 'Show Distribution'
-            }
-            position="top"
-            withArrow
-            fz="xxs"
-            color="gray"
-          >
-            <ActionIcon
-              size="xs"
-              variant="subtle"
+          {canManageShared && (
+            <Tooltip
+              label={
+                showDistributions ? 'Hide Distribution' : 'Show Distribution'
+              }
+              position="top"
+              withArrow
+              fz="xxs"
               color="gray"
-              onClick={toggleShowDistributions}
-              data-testid={`toggle-distribution-button-${name}`}
-              aria-checked={showDistributions}
-              role="checkbox"
             >
-              {isFetchingDistribution ? (
-                <Center>
-                  <IconRefresh className="spin-animate" size={12} />
-                </Center>
-              ) : showDistributions ? (
-                <IconChartBarOff size={14} />
-              ) : (
-                <IconChartBar size={14} />
-              )}
-            </ActionIcon>
-          </Tooltip>
-          {onColumnToggle && (
+              <ActionIcon
+                size="xs"
+                variant="subtle"
+                color="gray"
+                onClick={toggleShowDistributions}
+                data-testid={`toggle-distribution-button-${name}`}
+                aria-checked={showDistributions}
+                role="checkbox"
+              >
+                {isFetchingDistribution ? (
+                  <Center>
+                    <IconRefresh className="spin-animate" size={12} />
+                  </Center>
+                ) : showDistributions ? (
+                  <IconChartBarOff size={14} />
+                ) : (
+                  <IconChartBar size={14} />
+                )}
+              </ActionIcon>
+            </Tooltip>
+          )}
+          {summarySourceId && (
+            <SummaryFieldButton
+              sourceId={summarySourceId}
+              path={summaryFieldPath}
+            />
+          )}
+          {!summarySourceId && canManageShared && onColumnToggle && (
             <Tooltip
               label={isColumnDisplayed ? 'Remove Column' : 'Add Column'}
               position="top"
@@ -882,6 +1027,7 @@ function FilterGroupActions({
 const voidFunc = () => {};
 
 export const FilterGroup = ({
+  summarySourceId,
   name,
   options,
   optionsLoading,
@@ -897,8 +1043,11 @@ export const FilterGroup = ({
   onLoadMore,
   loadMoreLoading,
   hasLoadedMore,
+  onExpand,
   isDefaultExpanded,
   showFilterCounts,
+  showLogCounts = true,
+  queryEnabled = true,
   'data-testid': dataTestId,
   chartConfig,
   isLive,
@@ -908,6 +1057,7 @@ export const FilterGroup = ({
   const [isExpanded, setExpanded] = useState(isDefaultExpanded ?? false);
   const [showDistributions, setShowDistributions] = useState(false);
   const [isFetchingDistribution, setIsFetchingDistribution] = useState(false);
+  const hasRequestedInitialValuesRef = useRef(false);
 
   const selectedValues: SelectedValues = useMemo(
     () => _selectedValues ?? { included: new Set(), excluded: new Set() },
@@ -917,13 +1067,12 @@ export const FilterGroup = ({
   const hasRange = selectedValues.range != null;
 
   const toggleShowDistributions = useCallback(() => {
-    setShowDistributions(prev => {
-      if (!prev) {
-        setExpanded(true);
-      }
-      return !prev;
-    });
-  }, []);
+    if (!showDistributions) {
+      onExpand?.();
+      setExpanded(true);
+    }
+    setShowDistributions(!showDistributions);
+  }, [onExpand, showDistributions]);
 
   const onDistributionError = useCallback(() => {
     setShowDistributions(false);
@@ -932,8 +1081,12 @@ export const FilterGroup = ({
   useEffect(() => {
     if (isDefaultExpanded) {
       setExpanded(true);
+      if (!hasRequestedInitialValuesRef.current) {
+        hasRequestedInitialValuesRef.current = true;
+        onExpand?.();
+      }
     }
-  }, [isDefaultExpanded]);
+  }, [isDefaultExpanded, onExpand]);
 
   const totalAppliedFiltersSize =
     selectedValues.included.size +
@@ -953,7 +1106,9 @@ export const FilterGroup = ({
       classNames={{ chevron: classes.chevron }}
       value={isExpanded ? displayName : null}
       onChange={v => {
-        setExpanded(v === displayName);
+        const willExpand = v === displayName;
+        if (willExpand && !isExpanded) onExpand?.();
+        setExpanded(willExpand);
       }}
     >
       <Accordion.Item value={displayName} data-testid={dataTestId}>
@@ -982,17 +1137,20 @@ export const FilterGroup = ({
               >
                 <Text size="xs" fw="500" truncate="end">
                   {displayName}
-                  {showFilterCounts && (
-                    <Text
-                      component="span"
-                      size="xs"
-                      c="dimmed"
-                    >{` (${totalAppliedFiltersSize > 0 ? totalAppliedFiltersSize : options.length})`}</Text>
-                  )}
+                  {showFilterCounts &&
+                    (totalAppliedFiltersSize > 0 || options.length > 0) && (
+                      <Text
+                        component="span"
+                        size="xs"
+                        c="dimmed"
+                      >{` (${totalAppliedFiltersSize > 0 ? totalAppliedFiltersSize : options.length})`}</Text>
+                    )}
                 </Text>
               </Tooltip>
             </Accordion.Control>
             <FilterGroupActions
+              summarySourceId={summarySourceId}
+              summaryFieldPath={cleanedFacetName(distributionKey ?? name)}
               name={name}
               hasRange={hasRange}
               showDistributions={showDistributions}
@@ -1043,7 +1201,8 @@ export const FilterGroup = ({
                   chartConfig={chartConfig}
                   isLive={isLive}
                   distributionKey={distributionKey}
-                  showDistributions={showDistributions}
+                  showDistributions={queryEnabled && showDistributions}
+                  showLogCounts={queryEnabled && showLogCounts}
                   onDistributionError={onDistributionError}
                   onFetchingDistributionChange={setIsFetchingDistribution}
                 />
@@ -1072,7 +1231,9 @@ const DBSearchPageFiltersComponent = ({
   onColumnToggle,
   displayedColumns,
   onCollapse,
+  enabled = true,
 }: {
+  enabled?: boolean;
   analysisMode: 'results' | 'delta' | 'pattern';
   setAnalysisMode: (mode: 'results' | 'delta' | 'pattern') => void;
   isLive: boolean;
@@ -1086,6 +1247,10 @@ const DBSearchPageFiltersComponent = ({
   displayedColumns?: string[];
   onCollapse?: () => void;
 } & FilterStateHook) => {
+  const { canManageShared } = usePermissions();
+  const developerUI = useDeveloperUI();
+  const [filterSearch, setFilterSearch] = useState('');
+  const [visibleFieldSearch, setVisibleFieldSearch] = useState('');
   const setFilterValue = useCallback(
     (
       property: string,
@@ -1096,6 +1261,26 @@ const DBSearchPageFiltersComponent = ({
     },
     [_setFilterValue],
   );
+  const { data: source } = useSource({ id: sourceId });
+  const sourceTableConnection = tcFromSource(source);
+  const { data: jsonColumns } = useJsonColumns(sourceTableConnection);
+  const { data: columns } = useColumns({
+    databaseName: chartConfig.from.databaseName,
+    tableName: chartConfig.from.tableName,
+    connectionId: chartConfig.connection,
+  });
+  // Conditionally backtick-quote facet keys that contain special characters and
+  // match known column names, so they can be used in the ClickHouse query to get
+  // key values.
+  const knownColumns = useMemo(
+    () => (columns ? new Set(columns.map(c => c.name)) : new Set<string>()),
+    [columns],
+  );
+  const sharedFields = sharedFilterFieldsForColumns(
+    source?.kind,
+    columns ? knownColumns : undefined,
+  );
+
   const {
     toggleFilterPin,
     toggleFieldPin,
@@ -1111,14 +1296,32 @@ const DBSearchPageFiltersComponent = ({
     resetSharedFilters,
     hasPersonalPins,
     hasSharedPins,
-  } = usePinnedFilters(sourceId ?? null);
+    rememberFields,
+    personalPinsLoaded,
+  } = usePinnedFilters(sourceId ?? null, sharedFields);
+
+  useEffect(() => {
+    const activeFields = Object.entries(filterState)
+      .filter(
+        ([, filter]) =>
+          filter.included.size > 0 ||
+          filter.excluded.size > 0 ||
+          filter.range != null,
+      )
+      .map(([field]) => field);
+    rememberFields(activeFields);
+  }, [filterState, rememberFields, personalPinsLoaded]);
   const { data: pinnedFiltersApiData } = usePinnedFiltersApi(sourceId ?? null);
-  const [isSharedFiltersVisible, setSharedFiltersVisible] = useLocalStorage(
-    'hdx-shared-filters-visible',
-    true,
-  );
+  const [sharedFiltersVisiblePreference, setSharedFiltersVisible] =
+    useLocalStorage('hdx-shared-filters-visible', true);
+  const isSharedFiltersVisible =
+    developerUI.sharedFilters && sharedFiltersVisiblePreference;
   const [showFilterCounts, setShowFilterCounts] = useLocalStorage(
     'hdx-show-filter-counts',
+    true,
+  );
+  const [showLogCounts, setShowLogCounts] = useLocalStorage(
+    'hdx-show-matching-log-counts',
     true,
   );
   const [isFiltersExpanded, setFiltersExpanded] = useLocalStorage(
@@ -1131,45 +1334,51 @@ const DBSearchPageFiltersComponent = ({
   );
   const [showAllValues, setShowAllValues] = useLocalStorage(
     'hdx-show-all-filter-values',
-    true,
+    false,
   );
   const { size, startResize } = useResizable(16, 'left');
-
-  const { data: source } = useSource({ id: sourceId });
-  const sourceTableConnection = tcFromSource(source);
-  const { data: jsonColumns } = useJsonColumns(sourceTableConnection);
 
   // Special case for live tail
   const [dateRange, setDateRange] = useState<[Date, Date]>(
     chartConfig.dateRange,
   );
 
-  const { data: columns } = useColumns({
-    databaseName: chartConfig.from.databaseName,
-    tableName: chartConfig.from.tableName,
-    connectionId: chartConfig.connection,
-  });
-
   const { data: tableMetadata } = useTableMetadata(sourceTableConnection);
 
+  const facetScope = JSON.stringify([
+    sourceId,
+    chartConfig.where,
+    chartConfig.whereLanguage,
+    chartConfig.filters,
+  ]);
+  const previousFacetScopeRef = useRef(facetScope);
   useEffect(() => {
-    if (!isLive) {
+    if (!isLive || previousFacetScopeRef.current !== facetScope) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setDateRange(chartConfig.dateRange);
     }
-  }, [chartConfig.dateRange, isLive]);
+    previousFacetScopeRef.current = facetScope;
+  }, [chartConfig.dateRange, isLive, facetScope]);
+
+  const refreshLiveFacetRange = useStableCallback(() => {
+    if (document.visibilityState === 'visible')
+      setDateRange(chartConfig.dateRange);
+  });
+  useEffect(() => {
+    if (!isLive) return;
+    const timer = setInterval(refreshLiveFacetRange, 30_000);
+    return () => clearInterval(timer);
+  }, [isLive, refreshLiveFacetRange]);
 
   const showRefreshButton = isLive && dateRange !== chartConfig.dateRange;
 
-  // Conditionally backtick-quote facet keys that contain special characters and
-  // match known column names, so they can be used in the ClickHouse query to get
-  // key values.
-  const knownColumns = useMemo(
-    () => (columns ? new Set(columns.map(c => c.name)) : new Set<string>()),
-    [columns],
-  );
-
-  const [showMoreFields, setShowMoreFields] = useState(false);
+  const [expandedFacetKeys, setExpandedFacetKeys] = useState<string[]>([]);
+  const handleFacetExpand = useCallback((key: string) => {
+    setExpandedFacetKeys(current => [
+      key,
+      ...current.filter(currentKey => currentKey !== key),
+    ]);
+  }, []);
   const {
     data: fetchFacetsData,
     isLoading: isFacetsLoading,
@@ -1178,15 +1387,21 @@ const DBSearchPageFiltersComponent = ({
     loadMoreFacetsForKey,
     loadMoreLoadingKeys,
     extraFacetKeys,
+    queriedFields,
   } = useFetchFacets({
     chartConfig,
     sourceId: sourceId ?? null,
     dateRange,
-    mode: showAllValues ? 'all' : 'exact',
+    mode: canManageShared && showAllValues ? 'all' : 'exact',
     filterState,
-    showMoreFields,
+    expandedFacetKeys,
+    enabled,
   });
   const facets = fetchFacetsData.keyValues;
+  const availableFacetKeys = fetchFacetsData.facetKeys;
+  useEffect(() => {
+    if (queriedFields?.length) rememberFields(queriedFields);
+  }, [queriedFields, rememberFields, personalPinsLoaded]);
 
   useEffect(() => {
     if (error) {
@@ -1202,11 +1417,29 @@ const DBSearchPageFiltersComponent = ({
   // Merge pinned filter values into the queried facets, so that pinned values are always available
   const facetsWithPinnedValues = useMemo(() => {
     const facetsMap = new Map((facets ?? []).map(f => [f.key, f.value]));
-    const mergedKeys = new Set<string>([
-      ...facetsMap.keys(),
-      ...Object.keys(pinnedFilters),
-      ...getPinnedFields(),
-    ]);
+    const matchingKeys = new Set(
+      [
+        ...(availableFacetKeys ?? []),
+        ...Object.keys(filterState),
+        ...(queriedFields ?? []),
+        ...[...facetsMap]
+          .filter(([, values]) => values.length > 0)
+          .map(([key]) => key),
+      ].map(key => normalizeJsonFacetKey(key, jsonColumns ?? [])),
+    );
+    const mergedKeys = new Set<string>(
+      [
+        ...facetsMap.keys(),
+        ...availableFacetKeys,
+        ...Object.keys(pinnedFilters),
+        ...getPinnedFields(),
+      ].filter(
+        key =>
+          source?.kind !== 'log' ||
+          (canManageShared && showAllValues) ||
+          matchingKeys.has(normalizeJsonFacetKey(key, jsonColumns ?? [])),
+      ),
+    );
 
     return Array.from(mergedKeys).map(key => {
       const queriedValues = facetsMap.get(key);
@@ -1218,7 +1451,23 @@ const DBSearchPageFiltersComponent = ({
 
       return { key, value: Array.from(mergedValues) };
     });
-  }, [facets, pinnedFilters, getPinnedFields]);
+  }, [
+    facets,
+    availableFacetKeys,
+    pinnedFilters,
+    getPinnedFields,
+    filterState,
+    queriedFields,
+    jsonColumns,
+    source?.kind,
+    canManageShared,
+    showAllValues,
+  ]);
+
+  const normalizedFacetsWithPinnedValues = useMemo(
+    () => mergeJsonFacets(facetsWithPinnedValues, jsonColumns ?? []),
+    [facetsWithPinnedValues, jsonColumns],
+  );
 
   // Build the set of team-pinned fields for the Shared Filters section,
   // so we can avoid duplicating them in the regular Filters list below.
@@ -1227,8 +1476,12 @@ const DBSearchPageFiltersComponent = ({
       return new Set<string>();
     }
     const team = pinnedFiltersApiData.team;
-    return new Set([...team.fields, ...Object.keys(team.filters)]);
-  }, [isSharedFiltersVisible, pinnedFiltersApiData]);
+    return new Set(
+      [...team.fields, ...Object.keys(team.filters)]
+        .filter(key => !sharedFields || sharedFields.includes(key))
+        .map(key => normalizeJsonFacetKey(key, jsonColumns ?? [])),
+    );
+  }, [isSharedFiltersVisible, pinnedFiltersApiData, jsonColumns, sharedFields]);
 
   // Build the facet list for the Shared Filters section.
   // For each team-pinned field: merge pinned values with dynamic facet values.
@@ -1236,11 +1489,15 @@ const DBSearchPageFiltersComponent = ({
     if (sharedFilterKeys.size === 0) return [];
 
     const facetMap = new Map(
-      (facetsWithPinnedValues ?? []).map(f => [f.key, f.value]),
+      normalizedFacetsWithPinnedValues.map(f => [f.key, f.value]),
     );
 
     return Array.from(sharedFilterKeys).map(key => {
-      const teamVals = pinnedFiltersApiData?.team?.filters[key] ?? [];
+      const teamVals =
+        Object.entries(pinnedFiltersApiData?.team?.filters ?? {}).find(
+          ([teamKey]) =>
+            normalizeJsonFacetKey(teamKey, jsonColumns ?? []) === key,
+        )?.[1] ?? [];
       const dynamicValues = facetMap.get(key) ?? [];
 
       let merged: (string | boolean)[];
@@ -1258,39 +1515,35 @@ const DBSearchPageFiltersComponent = ({
 
       return { key, value: merged };
     });
-  }, [sharedFilterKeys, facetsWithPinnedValues, pinnedFiltersApiData]);
+  }, [
+    sharedFilterKeys,
+    normalizedFacetsWithPinnedValues,
+    pinnedFiltersApiData,
+    jsonColumns,
+  ]);
 
   const shownFacets = useMemo(() => {
     const _facets: { key: string; value: (string | boolean)[] }[] = [];
-    for (const _facet of facetsWithPinnedValues ?? []) {
-      const facet = structuredClone(_facet);
-      if (jsonColumns?.some(col => facet.key.startsWith(col))) {
-        facet.key = `toString(${facet.key})`;
-      }
-
+    for (const facet of normalizedFacetsWithPinnedValues) {
       // Skip fields already shown in the Shared Filters section
       if (sharedFilterKeys.has(facet.key)) {
         continue;
       }
 
-      // don't include empty facets, unless they are already selected or pinned
-      const filter = filterState[facet.key];
-      const hasSelectedValues =
-        filter && (filter.included.size > 0 || filter.excluded.size > 0);
-      const isPinned = isFieldPinned(facet.key);
-      if (facet.value?.length > 0 || hasSelectedValues || isPinned) {
-        _facets.push(facet);
-      }
+      _facets.push(facet);
     }
     // get remaining filterState that are not in _facets
-    const remainingFilterState = Object.keys(filterState).filter(
-      key =>
-        !_facets.some(facet => facet.key === key) && !sharedFilterKeys.has(key),
-    );
-    for (const key of remainingFilterState) {
+    const remainingFilterState = Object.keys(filterState).filter(rawKey => {
+      const key = normalizeJsonFacetKey(rawKey, jsonColumns ?? []);
+      return (
+        !_facets.some(facet => facet.key === key) && !sharedFilterKeys.has(key)
+      );
+    });
+    for (const rawKey of remainingFilterState) {
+      const key = normalizeJsonFacetKey(rawKey, jsonColumns ?? []);
       _facets.push({
         key,
-        value: Array.from(filterState[key].included),
+        value: Array.from(filterState[rawKey].included),
       });
     }
 
@@ -1331,15 +1584,20 @@ const DBSearchPageFiltersComponent = ({
       return 0;
     });
 
-    return _facets;
+    return filterSearch
+      ? _facets.filter(facet =>
+          facet.key.toLowerCase().includes(filterSearch.toLowerCase()),
+        )
+      : _facets;
   }, [
-    facetsWithPinnedValues,
+    normalizedFacetsWithPinnedValues,
     filterState,
     tableMetadata,
     isFieldPinned,
     isSharedFieldPinned,
     jsonColumns,
     sharedFilterKeys,
+    filterSearch,
   ]);
 
   // Check if shared facets have active selections
@@ -1425,7 +1683,21 @@ const DBSearchPageFiltersComponent = ({
     ) => {
       const { keyPrefix = '', isDefaultExpanded: forceExpanded } =
         options ?? {};
-      const { grouped, nonGrouped } = groupFacetsByBaseName(facets);
+      const matchingFacets = visibleFieldSearch.trim()
+        ? facets.filter(facet =>
+            cleanedFacetName(facet.key)
+              .toLowerCase()
+              .includes(visibleFieldSearch.trim().toLowerCase()),
+          )
+        : facets;
+      const { grouped, nonGrouped } = groupFacetsByBaseName(matchingFacets);
+      if (visibleFieldSearch.trim() && matchingFacets.length === 0) {
+        return (
+          <Text size="xs" c="dimmed">
+            No matching fields in this section
+          </Text>
+        );
+      }
 
       const makeValuePins = (key: string): ValuePinHandlers => ({
         onPinClick: (value: string | boolean) => toggleFilterPin(key, value),
@@ -1487,9 +1759,15 @@ const DBSearchPageFiltersComponent = ({
               onToggleSharedFieldPin={key => toggleSharedFieldPin(key)}
               isSharedFieldPinned={key => isSharedFieldPinned(key)}
               showFilterCounts={showFilterCounts}
+              showLogCounts={showLogCounts}
+              queryEnabled={enabled}
               onColumnToggle={onColumnToggle}
               displayedColumns={displayedColumns}
               onLoadMore={loadMoreFacetsForKey}
+              onFieldExpand={handleFacetExpand}
+              loadingFieldKey={
+                isFacetsFetching ? expandedFacetKeys[0] : undefined
+              }
               loadMoreLoading={group.children.reduce(
                 (acc, child) => {
                   acc[child.key] = loadMoreLoadingKeys.has(child.key);
@@ -1528,15 +1806,25 @@ const DBSearchPageFiltersComponent = ({
             return (
               <FilterGroup
                 key={`${keyPrefix}${facet.key}`}
+                summarySourceId={
+                  source?.kind === SourceKind.Log ? sourceId : undefined
+                }
                 data-testid={`${keyPrefix}filter-group-${facet.key}`}
                 name={cleanedFacetName(facet.key)}
                 distributionKey={facetSqlKey}
                 showFilterCounts={showFilterCounts}
+                showLogCounts={showLogCounts}
+                queryEnabled={enabled}
                 options={facet.value.map(value => ({
                   value,
                   label: value.toString(),
                 }))}
-                optionsLoading={isFacetsLoading}
+                optionsLoading={
+                  isFacetsLoading ||
+                  (isFacetsFetching &&
+                    expandedFacetKeys[0] === facet.key &&
+                    facet.value.length === 0)
+                }
                 selectedValues={
                   getFilterStateEntry(filterState, facet.key) ?? {
                     included: new Set(),
@@ -1556,6 +1844,7 @@ const DBSearchPageFiltersComponent = ({
                 }
                 isColumnDisplayed={displayedColumns?.includes(facetSqlKey)}
                 onLoadMore={loadMoreFacetsForKey}
+                onExpand={() => handleFacetExpand(facet.key)}
                 loadMoreLoading={loadMoreLoadingKeys.has(facet.key)}
                 hasLoadedMore={extraFacetKeys.has(facet.key)}
                 isDefaultExpanded={(() => {
@@ -1595,15 +1884,23 @@ const DBSearchPageFiltersComponent = ({
       onColumnToggle,
       displayedColumns,
       loadMoreFacetsForKey,
+      handleFacetExpand,
       loadMoreLoadingKeys,
       showFilterCounts,
+      showLogCounts,
+      enabled,
       isFacetsLoading,
+      isFacetsFetching,
+      expandedFacetKeys,
       chartConfig,
       isLive,
       setFilterRange,
       tableMetadata,
       knownColumns,
       extraFacetKeys,
+      visibleFieldSearch,
+      source?.kind,
+      sourceId,
     ],
   );
 
@@ -1623,7 +1920,7 @@ const DBSearchPageFiltersComponent = ({
         <Stack gap="sm" p="xs">
           <Flex align="center" justify="space-between">
             <Text size="xxs" c="dimmed" fw="bold">
-              Analysis Mode
+              {developerUI.analysisMode ? 'Analysis mode' : 'Search options'}
             </Text>
             <Group gap={0}>
               {showRefreshButton && (
@@ -1640,13 +1937,17 @@ const DBSearchPageFiltersComponent = ({
                 isSharedFiltersVisible={isSharedFiltersVisible}
                 onSharedFiltersVisibilityChange={setSharedFiltersVisible}
                 showFilterCounts={showFilterCounts}
+                showLogCounts={showLogCounts}
+                onShowLogCountsChange={setShowLogCounts}
                 onShowFilterCountsChange={setShowFilterCounts}
                 hasPersonalPins={hasPersonalPins}
                 onResetPersonalPins={resetPersonalPins}
-                hasSharedPins={hasSharedPins}
+                hasSharedPins={canManageShared && hasSharedPins}
                 onResetSharedFilters={resetSharedFilters}
-                showAllValues={showAllValues}
-                onShowAllValuesChange={setShowAllValues}
+                showAllValues={canManageShared && showAllValues}
+                onShowAllValuesChange={
+                  canManageShared ? setShowAllValues : undefined
+                }
               />
               {onCollapse && (
                 <Tooltip label="Hide filters" position="bottom">
@@ -1662,31 +1963,59 @@ const DBSearchPageFiltersComponent = ({
               )}
             </Group>
           </Flex>
-          <Tabs
-            value={analysisMode}
-            onChange={value =>
-              setAnalysisMode(value as 'results' | 'delta' | 'pattern')
+          <TextInput
+            size="xs"
+            aria-label="Search visible fields"
+            placeholder="Search visible fields"
+            leftSection={<IconSearch size={14} />}
+            value={visibleFieldSearch}
+            onChange={event => setVisibleFieldSearch(event.currentTarget.value)}
+            rightSection={
+              visibleFieldSearch ? (
+                <ActionIcon
+                  variant="subtle"
+                  size="xs"
+                  aria-label="Clear field search"
+                  onClick={() => setVisibleFieldSearch('')}
+                >
+                  <IconX size={12} />
+                </ActionIcon>
+              ) : undefined
             }
-            orientation="vertical"
-            w="100%"
-            placement="right"
-          >
-            <Tabs.List w="100%">
-              <Tabs.Tab value="results" size="xs" h="24px">
-                <Text size="xs">Results Table</Text>
-              </Tabs.Tab>
-              {showDelta && (
-                <Tabs.Tab value="delta" size="xs" h="24px">
-                  <Text size="xs">Event Deltas</Text>
+          />
+          {source?.kind === 'log' && !(canManageShared && showAllValues) && (
+            <Text size="xs" c="dimmed">
+              Fields from a bounded sample of matching logs. Expand a field to
+              load its values.
+            </Text>
+          )}
+          {developerUI.analysisMode && (
+            <Tabs
+              value={analysisMode}
+              onChange={value =>
+                setAnalysisMode(value as 'results' | 'delta' | 'pattern')
+              }
+              orientation="vertical"
+              w="100%"
+              placement="right"
+            >
+              <Tabs.List w="100%">
+                <Tabs.Tab value="results" size="xs" h="24px">
+                  <Text size="xs">Results Table</Text>
                 </Tabs.Tab>
-              )}
-              {!IS_CLICKHOUSE_BUILD && (
-                <Tabs.Tab value="pattern" size="xs" h="24px">
-                  <Text size="xs">Event Patterns</Text>
-                </Tabs.Tab>
-              )}
-            </Tabs.List>
-          </Tabs>
+                {showDelta && (
+                  <Tabs.Tab value="delta" size="xs" h="24px">
+                    <Text size="xs">Event Deltas</Text>
+                  </Tabs.Tab>
+                )}
+                {!IS_CLICKHOUSE_BUILD && (
+                  <Tabs.Tab value="pattern" size="xs" h="24px">
+                    <Text size="xs">Event Patterns</Text>
+                  </Tabs.Tab>
+                )}
+              </Tabs.List>
+            </Tabs>
+          )}
 
           {isSharedFiltersVisible && (
             <SharedFiltersSection
@@ -1711,95 +2040,64 @@ const DBSearchPageFiltersComponent = ({
           )}
 
           {/* Collapsible "Filters" section */}
-          <Stack gap="xs">
-            <Flex align="center" justify="space-between">
-              <UnstyledButton
-                onClick={() => setFiltersExpanded(!isFiltersExpanded)}
-                style={{ flex: 1 }}
-              >
-                <Text
-                  size="xxs"
-                  c="dimmed"
-                  fw="bold"
-                  className={isFacetsFetching ? 'effect-pulse' : ''}
-                >
-                  Filters {isFacetsFetching && '···'}
-                </Text>
-              </UnstyledButton>
-              <Group gap={0} wrap="nowrap">
-                {showFiltersClearButton && (
-                  <Tooltip
-                    label="Clear Filters"
-                    position="top"
-                    withArrow
-                    fz="xxs"
-                    color="gray"
-                  >
-                    <ActionIcon
-                      variant="subtle"
-                      color="gray"
-                      size="xs"
-                      onClick={clearRegularSelections}
-                      aria-label="Clear Filters"
-                    >
-                      <IconFilterOff size={14} />
-                    </ActionIcon>
-                  </Tooltip>
-                )}
+          {developerUI.filters && (
+            <Stack gap="xs">
+              <Flex align="center" justify="space-between">
                 <UnstyledButton
                   onClick={() => setFiltersExpanded(!isFiltersExpanded)}
+                  style={{ flex: 1 }}
                 >
-                  <IconChevronDown
-                    size={14}
-                    color="var(--mantine-color-gray-6)"
-                    style={{
-                      transition: 'transform 0.2s ease-in-out',
-                      transform: isFiltersExpanded
-                        ? 'rotate(0deg)'
-                        : 'rotate(-90deg)',
-                    }}
-                  />
+                  <Text
+                    size="xxs"
+                    c="dimmed"
+                    fw="bold"
+                    className={isFacetsFetching ? 'effect-pulse' : ''}
+                  >
+                    Filters {isFacetsFetching && '···'}
+                  </Text>
                 </UnstyledButton>
-              </Group>
-            </Flex>
-            <Collapse expanded={isFiltersExpanded}>
-              <Stack gap="sm">
-                {analysisMode === 'results' && (
-                  <Checkbox
-                    size={13 as any}
-                    checked={denoiseResults}
-                    ms="6px"
-                    label={
-                      <Tooltip
-                        openDelay={200}
+                <Group gap={0} wrap="nowrap">
+                  {showFiltersClearButton && (
+                    <Tooltip
+                      label="Clear Filters"
+                      position="top"
+                      withArrow
+                      fz="xxs"
+                      color="gray"
+                    >
+                      <ActionIcon
+                        variant="subtle"
                         color="gray"
-                        position="right"
-                        withArrow
-                        label="Denoise results will visually remove events matching common event patterns from the results table."
+                        size="xs"
+                        onClick={clearRegularSelections}
+                        aria-label="Clear Filters"
                       >
-                        <Text size="xs" mt="-2px" component="div">
-                          <Group gap={2}>
-                            <IconShadow
-                              size={14}
-                              style={{
-                                display: 'inline',
-                                verticalAlign: 'middle',
-                              }}
-                            />
-                            Denoise Results
-                          </Group>
-                        </Text>
-                      </Tooltip>
-                    }
-                    onChange={() => setDenoiseResults(!denoiseResults)}
-                  />
-                )}
-
-                {source?.kind === SourceKind.Trace &&
-                  source.parentSpanIdExpression && (
+                        <IconFilterOff size={14} />
+                      </ActionIcon>
+                    </Tooltip>
+                  )}
+                  <UnstyledButton
+                    onClick={() => setFiltersExpanded(!isFiltersExpanded)}
+                  >
+                    <IconChevronDown
+                      size={14}
+                      color="var(--mantine-color-gray-6)"
+                      style={{
+                        transition: 'transform 0.2s ease-in-out',
+                        transform: isFiltersExpanded
+                          ? 'rotate(0deg)'
+                          : 'rotate(-90deg)',
+                      }}
+                    />
+                  </UnstyledButton>
+                </Group>
+              </Flex>
+              <Collapse expanded={isFiltersExpanded}>
+                <Stack gap="sm">
+                  {analysisMode === 'results' && developerUI.denoise && (
                     <Checkbox
                       size={13 as any}
-                      checked={isRootSpansOnly}
+                      checked={denoiseResults}
                       ms="6px"
                       label={
                         <Tooltip
@@ -1807,67 +2105,84 @@ const DBSearchPageFiltersComponent = ({
                           color="gray"
                           position="right"
                           withArrow
-                          label="Only show root spans (spans with no parent span)."
+                          label="Denoise results will visually remove events matching common event patterns from the results table."
                         >
                           <Text size="xs" mt="-2px" component="div">
                             <Group gap={2}>
-                              <IconSitemap
+                              <IconShadow
                                 size={14}
                                 style={{
                                   display: 'inline',
                                   verticalAlign: 'middle',
                                 }}
                               />
-                              Root Spans Only
+                              Denoise Results
                             </Group>
                           </Text>
                         </Tooltip>
                       }
-                      onChange={event => setRootSpansOnly(event.target.checked)}
+                      onChange={() => setDenoiseResults(!denoiseResults)}
                     />
                   )}
 
-                {isFacetsLoading ? (
-                  <Flex align="center" justify="center">
-                    <Loader size="xs" color="gray" />
-                  </Flex>
-                ) : (
-                  shownFacets.length === 0 && (
-                    <Text size="xxs">No filters available</Text>
-                  )
-                )}
-                {/* Show facets even when loading to ensure pinned filters are visible while loading */}
-                {renderFacetList(shownFacets)}
+                  {source?.kind === SourceKind.Trace &&
+                    source.parentSpanIdExpression && (
+                      <Checkbox
+                        size={13 as any}
+                        checked={isRootSpansOnly}
+                        ms="6px"
+                        label={
+                          <Tooltip
+                            openDelay={200}
+                            color="gray"
+                            position="right"
+                            withArrow
+                            label="Only show root spans (spans with no parent span)."
+                          >
+                            <Text size="xs" mt="-2px" component="div">
+                              <Group gap={2}>
+                                <IconSitemap
+                                  size={14}
+                                  style={{
+                                    display: 'inline',
+                                    verticalAlign: 'middle',
+                                  }}
+                                />
+                                Root Spans Only
+                              </Group>
+                            </Text>
+                          </Tooltip>
+                        }
+                        onChange={event =>
+                          setRootSpansOnly(event.target.checked)
+                        }
+                      />
+                    )}
 
-                <Button
-                  variant="secondary"
-                  size="compact-xs"
-                  loading={isFacetsFetching}
-                  rightSection={
-                    showMoreFields ? (
-                      <IconChevronUp size={14} />
-                    ) : (
-                      <IconChevronDown size={14} />
+                  {isFacetsLoading ? (
+                    <Flex align="center" justify="center">
+                      <Loader size="xs" color="gray" />
+                    </Flex>
+                  ) : (
+                    shownFacets.length === 0 && (
+                      <Text size="xxs">No filters available</Text>
                     )
-                  }
-                  onClick={() => setShowMoreFields(!showMoreFields)}
-                >
-                  {showMoreFields ? 'Less filters' : 'More filters'}
-                </Button>
-
-                {showMoreFields && (
-                  <div>
-                    <Text size="xs" fw="bold">
-                      Not seeing a filter?
-                    </Text>
-                    <Text size="xxs">
-                      {`Try searching instead (e.g. column:foo)`}
-                    </Text>
-                  </div>
-                )}
-              </Stack>
-            </Collapse>
-          </Stack>
+                  )}
+                  {/* Show facets even when loading to ensure pinned filters are visible while loading */}
+                  <TextInput
+                    size="xs"
+                    aria-label="Find a filter"
+                    placeholder="Find a filter"
+                    value={filterSearch}
+                    onChange={event =>
+                      setFilterSearch(event.currentTarget.value)
+                    }
+                  />
+                  {renderFacetList(shownFacets)}
+                </Stack>
+              </Collapse>
+            </Stack>
+          )}
         </Stack>
       </ScrollArea>
     </Box>

@@ -55,6 +55,65 @@ describe('processRowToWhereClause', () => {
     expect(result).toBe("name='test'");
   });
 
+  it.each([
+    ['Float32', 0.003],
+    ['Float32', -0.003],
+    ['Float32', 0],
+    ['Nullable(Float32)', 0.003],
+    ['LowCardinality(Float32)', 0.003],
+    ['LowCardinality(Nullable(Float32))', 0.003],
+  ])('preserves %s precision in expanded-row lookup for %s', (type, value) => {
+    const columns = new Map([
+      [
+        'latency',
+        {
+          name: 'latency',
+          type,
+          valueExpr: 'http_latency_seconds',
+          jsType: JSDataType.Number,
+        },
+      ],
+    ]);
+    expect(processRowToWhereClause({ latency: value }, columns)).toBe(
+      `http_latency_seconds=toFloat32(${value})`,
+    );
+  });
+
+  it.each(['Float64', 'Int32', 'UInt16'])(
+    'keeps %s row comparisons unchanged',
+    type => {
+      const columns = new Map([
+        [
+          'value',
+          {
+            name: 'value',
+            type,
+            valueExpr: 'value',
+            jsType: JSDataType.Number,
+          },
+        ],
+      ]);
+      expect(processRowToWhereClause({ value: 2 }, columns)).toBe('value=2');
+    },
+  );
+
+  it('preserves null checks for nullable Float32 fields', () => {
+    const columns = new Map([
+      [
+        'latency',
+        {
+          name: 'latency',
+          type: 'Nullable(Float32)',
+          valueExpr: 'http_latency_seconds',
+          jsType: JSDataType.Number,
+        },
+      ],
+    ]);
+    expect(processRowToWhereClause({ latency: null }, columns)).toBe(
+      'isNull(http_latency_seconds)',
+    );
+  });
+
   it('should handle date columns', () => {
     const columnMap = new Map([
       [
@@ -92,7 +151,9 @@ describe('processRowToWhereClause', () => {
     const row = { tags: ['tag1', 'tag2'] };
     const result = processRowToWhereClause(row, columnMap);
 
-    expect(result).toBe("tags=JSONExtract('tag1', 'tag2', 'Array(String)')");
+    expect(result).toBe(
+      'tags=JSONExtract(\'[\\"tag1\\",\\"tag2\\"]\', \'Array(String)\')',
+    );
   });
 
   it('should handle map columns', () => {
@@ -112,9 +173,79 @@ describe('processRowToWhereClause', () => {
     const result = processRowToWhereClause(row, columnMap);
 
     expect(result).toBe(
-      "attributes=JSONExtract(`key` = 'value', 'Map(String, String)')",
+      'attributes=JSONExtract(\'{\\"key\\":\\"value\\"}\', \'Map(String, String)\')',
     );
   });
+
+  it('keeps large string-map row lookups small and distinguishes payloads', () => {
+    const columns = new Map([
+      [
+        'payload',
+        {
+          name: 'payload',
+          type: 'Map(String, String)',
+          valueExpr: 'json_payload',
+          jsType: JSDataType.Map,
+        },
+      ],
+    ]);
+    const body = 'a'.repeat(675_000);
+    const first = processRowToWhereClause(
+      { payload: { body, 日本語: 'a/b\\c' } },
+      columns,
+    );
+    const reordered = processRowToWhereClause(
+      { payload: JSON.stringify({ 日本語: 'a/b\\c', body }) },
+      columns,
+    );
+    const other = processRowToWhereClause(
+      { payload: { body: body + 'x', 日本語: 'a/b\\c' } },
+      columns,
+    );
+
+    expect(first.length).toBeLessThan(512);
+    expect(first).toMatch(/mapKeys\(json_payload\)/);
+    expect(first).not.toContain('JSONExtract');
+    expect(first).toBe(reordered);
+    expect(first).not.toBe(other);
+  });
+
+  it.each([
+    [
+      'Map(String, String)',
+      JSDataType.Map,
+      {
+        type: 'Normal',
+        message: "Back-off pulling image 'example/image'",
+        path: 'a\\b',
+      },
+    ],
+    ['Array(String)', JSDataType.Array, ['one', 'two']],
+    ['Tuple(String, Int32)', JSDataType.Tuple, ['one', 2]],
+    ['Dynamic', JSDataType.Dynamic, { nested: [1, true] }],
+  ])(
+    'serializes raw %s summary fields exactly once for row lookup',
+    (type, jsType, value) => {
+      const columns = new Map([
+        [
+          'payload',
+          {
+            name: 'payload',
+            type: String(type),
+            valueExpr: 'payload',
+            jsType: jsType as JSDataType,
+          },
+        ],
+      ]);
+      const raw = processRowToWhereClause({ payload: value }, columns);
+      const serialized = processRowToWhereClause(
+        { payload: JSON.stringify(value) },
+        columns,
+      );
+      expect(raw).toBe(serialized);
+      expect(raw).not.toContain('`type` =');
+    },
+  );
 
   it('should handle JSON columns with MD5', () => {
     const columnMap = new Map([

@@ -9,14 +9,7 @@
 // of which surface renders them.
 
 /**
- * MCP server name registered in the host's config. A single fixed
- * value works because the access key carries the team context to
- * the MCP server: every install snippet reaches the same
- * `/api/mcp` endpoint and the server resolves the active team
- * from the bearer token. A user with multiple ClickStack tenants
- * authenticates as a different identity per host config and the
- * server routes accordingly, so we don't need to disambiguate by
- * name on the client.
+ * Default client alias for deployments without an environment-specific name.
  */
 export const SERVER_NAME = 'clickstack';
 
@@ -36,6 +29,23 @@ export interface DeploymentShape {
   apiUrl: string;
   /** Per-user access key from `useMe().accessKey`. */
   accessKey: string;
+}
+
+function serverName(deployment: DeploymentShape): string {
+  // Include the origin's trailing slash so a similarly named host cannot match.
+  if (
+    deployment.apiUrl.startsWith('https://hyperdx.platform.prd.msgsndr.net/')
+  ) {
+    return 'hyperdx-prd-usc1';
+  }
+  if (
+    deployment.apiUrl.startsWith(
+      'https://hyperdx-use1.platform.stg.msgsndr.net/',
+    )
+  ) {
+    return 'hyperdx-stg-use1';
+  }
+  return SERVER_NAME;
 }
 
 export interface BuiltSnippets {
@@ -159,7 +169,7 @@ function headerArgs(headers: Record<string, string>): string {
 function buildClaudeOneLiner(deployment: DeploymentShape): string {
   const url = buildUrl(deployment);
   const headers = buildHeaders(deployment);
-  return `claude mcp add ${SERVER_NAME} --transport http ${url} ${headerArgs(headers)}`;
+  return `claude mcp add ${serverName(deployment)} --transport http ${url} ${headerArgs(headers)}`;
 }
 
 /**
@@ -175,8 +185,13 @@ function buildClaudeOneLiner(deployment: DeploymentShape): string {
 function buildCodexOneLiner(deployment: DeploymentShape): string {
   const url = buildUrl(deployment);
   const token = deployment.accessKey || '<accessKey>';
-  const exportLine = `export ${CODEX_TOKEN_ENV_VAR}=${shellQuoteValue(token)}`;
-  const addLine = `codex mcp add ${SERVER_NAME} --url ${url} --bearer-token-env-var ${CODEX_TOKEN_ENV_VAR}`;
+  const name = serverName(deployment);
+  const tokenEnvVar =
+    name === SERVER_NAME
+      ? CODEX_TOKEN_ENV_VAR
+      : `${name.toUpperCase().replace(/-/g, '_')}_ACCESS_KEY`;
+  const exportLine = `export ${tokenEnvVar}=${shellQuoteValue(token)}`;
+  const addLine = `codex mcp add ${name} --url ${url} --bearer-token-env-var ${tokenEnvVar}`;
   return `${exportLine}\n${addLine}`;
 }
 
@@ -203,7 +218,7 @@ function buildCursorDeeplink(deployment: DeploymentShape): string {
     headers: buildHeaders(deployment),
   };
   const encoded = base64UrlSafe(JSON.stringify(config));
-  return `cursor://anysphere.cursor-deeplink/mcp/install?name=${SERVER_NAME}&config=${encoded}`;
+  return `cursor://anysphere.cursor-deeplink/mcp/install?name=${serverName(deployment)}&config=${encoded}`;
 }
 
 /**
@@ -212,7 +227,7 @@ function buildCursorDeeplink(deployment: DeploymentShape): string {
  */
 function buildVSCodeDeeplink(deployment: DeploymentShape): string {
   const config = {
-    name: SERVER_NAME,
+    name: serverName(deployment),
     type: 'http',
     url: buildUrl(deployment),
     headers: buildHeaders(deployment),
@@ -234,7 +249,7 @@ function buildVSCodeDeeplink(deployment: DeploymentShape): string {
 function buildOpenCodeJsonBlock(deployment: DeploymentShape): string {
   const block = {
     mcp: {
-      [SERVER_NAME]: {
+      [serverName(deployment)]: {
         type: 'remote',
         url: buildUrl(deployment),
         headers: buildHeaders(deployment),
@@ -252,7 +267,7 @@ function buildOpenCodeJsonBlock(deployment: DeploymentShape): string {
 function buildMcpJsonBlock(deployment: DeploymentShape): string {
   const block = {
     mcpServers: {
-      [SERVER_NAME]: {
+      [serverName(deployment)]: {
         url: buildUrl(deployment),
         type: 'http',
         headers: buildHeaders(deployment),

@@ -19,10 +19,15 @@ import { IconLock, IconUserPlus } from '@tabler/icons-react';
 
 import api from '@/api';
 import { useBrandDisplayName } from '@/theme/ThemeProvider';
+import { usePermissions } from '@/usePermissions';
+
+import BulkMemberRoles from './BulkMemberRoles';
+import MemberRoleSelect from './MemberRoleSelect';
+import TeamJoinLinkSection from './TeamJoinLinkSection';
 
 export default function TeamMembersSection() {
   const brandName = useBrandDisplayName();
-  const hasAdminAccess = true;
+  const { canManageShared: hasAdminAccess } = usePermissions();
 
   const {
     data: members,
@@ -217,8 +222,13 @@ export default function TeamMembersSection() {
 
   return (
     <Box id="team_members" data-testid="team-members-section">
-      <Text size="md">Team Members</Text>
+      <Text size="md">Team members</Text>
+      <Text size="sm" c="dimmed">
+        Admins manage users and shared configuration. Developers can read all
+        logs. Keep at least one admin.
+      </Text>
       <Divider my="md" />
+      {hasAdminAccess && <TeamJoinLinkSection />}
       <Card>
         <Card.Section withBorder py="sm" px="lg">
           <Group align="center" justify="space-between">
@@ -234,6 +244,9 @@ export default function TeamMembersSection() {
           </Group>
         </Card.Section>
         <Card.Section>
+          {hasAdminAccess && members?.data && (
+            <BulkMemberRoles members={members.data} />
+          )}
           <Table horizontalSpacing="lg" verticalSpacing="xs">
             <Table.Tbody>
               {!isLoadingMembers &&
@@ -258,38 +271,37 @@ export default function TeamMembersSection() {
                             <IconLock size={14} /> Password Auth
                           </div>
                         )}
+                        {!member.hasPasswordAuth && <div>Google Workspace</div>}
                       </Group>
                     </Table.Td>
                     <Table.Td>
-                      {member.groupName && (
-                        <Badge
-                          variant="light"
-                          color="green"
-                          fw="normal"
-                          tt="none"
-                        >
-                          {member.groupName}
-                        </Badge>
-                      )}
+                      <MemberRoleSelect
+                        member={member}
+                        adminCount={
+                          members.data.filter(m => m.role === 'admin').length
+                        }
+                      />
                     </Table.Td>
                     <Table.Td style={{ textAlign: 'right' }}>
-                      {!member.isCurrentUser && hasAdminAccess && (
-                        <Group justify="flex-end" gap="8">
-                          <Button
-                            size="compact-sm"
-                            variant="danger"
-                            onClick={() =>
-                              setDeleteTeamMemberConfirmationModalData({
-                                mode: 'team',
-                                id: member._id,
-                                email: member.email,
-                              })
-                            }
-                          >
-                            Remove
-                          </Button>
-                        </Group>
-                      )}
+                      {!member.isCurrentUser &&
+                        member.role !== 'admin' &&
+                        hasAdminAccess && (
+                          <Group justify="flex-end" gap="8">
+                            <Button
+                              size="compact-sm"
+                              variant="danger"
+                              onClick={() =>
+                                setDeleteTeamMemberConfirmationModalData({
+                                  mode: 'team',
+                                  id: member._id,
+                                  email: member.email,
+                                })
+                              }
+                            >
+                              Remove
+                            </Button>
+                          </Group>
+                        )}
                     </Table.Td>
                   </Table.Tr>
                 ))}

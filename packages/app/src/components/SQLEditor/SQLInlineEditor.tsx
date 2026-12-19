@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
 import cx from 'classnames';
 import { useController, UseControllerProps } from 'react-hook-form';
 import { useHotkeys } from 'react-hotkeys-hook';
@@ -9,18 +9,20 @@ import {
   Completion,
   startCompletion,
 } from '@codemirror/autocomplete';
+import { toggleComment } from '@codemirror/commands';
 import {
   Field,
   TableConnectionChoice,
 } from '@hyperdx/common-utils/dist/core/metadata';
 import {
+  ActionIcon,
   Flex,
   Paper,
   Text,
   Tooltip,
   useMantineColorScheme,
 } from '@mantine/core';
-import { IconInfoCircle } from '@tabler/icons-react';
+import { IconInfoCircle, IconMessageCode } from '@tabler/icons-react';
 import CodeMirror, {
   Compartment,
   EditorView,
@@ -77,7 +79,13 @@ type SQLInlineEditorProps = {
   // Whether the dashboard variables in scope apply to this expression: offer
   // them as completions, and warn about the references that won't work.
   enableVariables?: boolean;
+  enableCommentToggle?: boolean;
 };
+
+export const createToggleCommentKeyBinding = () => ({
+  key: 'Mod-/',
+  run: toggleComment,
+});
 
 const MAX_EDITOR_HEIGHT = '150px';
 
@@ -105,6 +113,7 @@ export default function SQLInlineEditor({
   sourceId,
   intersectFields,
   enableVariables = false,
+  enableCommentToggle = false,
 }: SQLInlineEditorProps & TableConnectionChoice) {
   const { colorScheme } = useMantineColorScheme();
   const _tableConnections = tableConnection
@@ -172,8 +181,6 @@ export default function SQLInlineEditor({
     enabled: enableVariables,
     language: 'sql',
   });
-
-  const [isFocused, setIsFocused] = useState(false);
 
   const ref = useRef<ReactCodeMirrorRef>(null);
 
@@ -319,6 +326,9 @@ export default function SQLInlineEditor({
                 },
               ]
             : []),
+          ...(allowMultiline && enableCommentToggle
+            ? [createToggleCommentKeyBinding()]
+            : []),
         ]),
       ),
       keymap.of([
@@ -328,7 +338,14 @@ export default function SQLInlineEditor({
         },
       ]),
     ],
-    [allowMultiline, onSubmit, queryHistoryType, setQueryHistory, tooltipExt],
+    [
+      allowMultiline,
+      enableCommentToggle,
+      onSubmit,
+      queryHistoryType,
+      setQueryHistory,
+      tooltipExt,
+    ],
   );
 
   const onClickCodeMirror = useCallback(() => {
@@ -337,8 +354,14 @@ export default function SQLInlineEditor({
     }
   }, []);
 
-  // Only apply expanded styling when multiline is enabled and focused
-  const isExpanded = allowMultiline && isFocused;
+  const onToggleComment = useCallback(() => {
+    const view = ref.current?.view;
+    if (view == null) return;
+    toggleComment(view);
+    view.focus();
+  }, []);
+
+  const isExpanded = allowMultiline;
 
   const isVariableWarningOnly =
     variableIssues.errors.length === 0 && variableIssues.warnings.length > 0;
@@ -350,8 +373,6 @@ export default function SQLInlineEditor({
       style={{ ['--editor-base-height' as string]: `${baseHeight}px` }}
       data-expanded={isExpanded ? 'true' : undefined}
     >
-      {/* When expanded, Paper is absolute; this keeps the wrapper width stable */}
-      {isExpanded && <div className={styles.placeholder} aria-hidden="true" />}
       <Paper
         shadow="none"
         className={cx(
@@ -396,12 +417,6 @@ export default function SQLInlineEditor({
             value={value}
             onChange={onChange}
             theme={colorScheme === 'dark' ? 'dark' : 'light'}
-            onFocus={useCallback(() => {
-              setIsFocused(true);
-            }, [setIsFocused])}
-            onBlur={useCallback(() => {
-              setIsFocused(false);
-            }, [setIsFocused])}
             extensions={cmExtensions}
             onCreateEditor={updateAutocompleteColumns}
             basicSetup={DEFAULT_CODE_MIRROR_BASIC_SETUP}
@@ -410,6 +425,19 @@ export default function SQLInlineEditor({
           />
         </div>
         <VariableIssueIndicator issues={variableIssues} />
+        {enableCommentToggle && (
+          <Tooltip label="Comment or uncomment query lines (Command/Ctrl+/)">
+            <ActionIcon
+              className={styles.commentToggle}
+              variant="subtle"
+              size="sm"
+              aria-label="Comment or uncomment query lines"
+              onClick={onToggleComment}
+            >
+              <IconMessageCode size={16} />
+            </ActionIcon>
+          </Tooltip>
+        )}
         {onLanguageChange != null && language != null && (
           <div className={styles.languageSwitchWrapper}>
             <InputLanguageSwitch

@@ -6,7 +6,11 @@ import type {
   TeamTagsApiResponse,
   UpdateClickHouseSettingsApiResponse,
 } from '@hyperdx/common-utils/dist/types';
-import { TeamClickHouseSettingsUpdateSchema } from '@hyperdx/common-utils/dist/types';
+import {
+  DeveloperUISchema,
+  TeamClickHouseSettingsUpdateSchema,
+  UserRoleSchema,
+} from '@hyperdx/common-utils/dist/types';
 import crypto from 'crypto';
 import express from 'express';
 import pick from 'lodash/pick';
@@ -21,17 +25,30 @@ import {
   setTeamName,
   updateTeamClickhouseSettings,
 } from '@/controllers/team';
+import { getTeamAdminIds } from '@/controllers/teamRoles';
 import {
   deleteTeamMember,
   findUserByEmail,
   findUsersByTeam,
 } from '@/controllers/user';
 import { getNonNullUserWithTeam } from '@/middleware/auth';
+import { getUserRole, requireAdmin } from '@/middleware/permissions';
+import Team from '@/models/team';
 import TeamInvite from '@/models/teamInvite';
+import User from '@/models/user';
+import { getCounter, setBusinessContext } from '@/utils/instrumentation';
 import { sendJson } from '@/utils/serialization';
 import { objectIdSchema } from '@/utils/zod';
 
+import bulkRolesRouter from './bulkRoles';
+import teamJoinLinkRouter from './teamJoinLink';
+
 const router = express.Router();
+router.use(bulkRolesRouter);
+router.use(teamJoinLinkRouter);
+const roleChanges = getCounter('hyperdx.authorization.role_changes', {
+  description: 'Successful team member role changes.',
+});
 
 type TeamApiExpRes = express.Response<TeamApiResponse>;
 router.get('/', async (req, res: TeamApiExpRes, next) => {
@@ -53,17 +70,46 @@ router.get('/', async (req, res: TeamApiExpRes, next) => {
       'name',
       'createdAt',
       'isMetricsSeriesTableEnabled',
+      'developerUI',
     ] as const;
     const team = await getTeam(teamId, fields);
     if (team == null) {
       throw new Error(`Team ${teamId} not found for user ${userId}`);
     }
 
+    if ((await getUserRole(req.user)) !== 'admin') team.apiKey = '';
     sendJson(res, team);
   } catch (e) {
     next(e);
   }
 });
+
+router.patch(
+  '/developer-ui',
+  requireAdmin,
+  processRequest({ body: DeveloperUISchema }),
+  async (req, res, next) => {
+    try {
+      const { teamId, userId } = getNonNullUserWithTeam(req);
+      setBusinessContext({
+        teamId: teamId.toString(),
+        userId: userId.toString(),
+      });
+      const team = await Team.findOneAndUpdate(
+        { _id: teamId },
+        { $set: { developerUI: req.body } },
+        { new: true, runValidators: true },
+      );
+      if (!team) return res.status(404).json({ message: 'Team not found' });
+      getCounter('hyperdx.team.developer_ui_updates', {
+        description: 'Successful developer UI configuration updates.',
+      }).add(1);
+      return res.json(team.developerUI);
+    } catch (error) {
+      next(error);
+    }
+  },
+);
 
 type RotateApiKeyExpRes = express.Response<RotateApiKeyApiResponse>;
 router.patch('/apiKey', async (req, res: RotateApiKeyExpRes, next) => {
@@ -191,34 +237,38 @@ router.post(
 );
 
 type TeamInviteExpressRes = express.Response<TeamInvitationsApiResponse>;
-router.get('/invitations', async (req, res: TeamInviteExpressRes, next) => {
-  try {
-    const teamId = req.user?.team;
-    if (teamId == null) {
-      throw new Error(`User ${req.user?._id} not associated with a team`);
+router.get(
+  '/invitations',
+  requireAdmin,
+  async (req, res: TeamInviteExpressRes, next) => {
+    try {
+      const teamId = req.user?.team;
+      if (teamId == null) {
+        throw new Error(`User ${req.user?._id} not associated with a team`);
+      }
+      const teamInvites = await TeamInvite.find(
+        { teamId },
+        {
+          createdAt: 1,
+          email: 1,
+          name: 1,
+          token: 1,
+        },
+      );
+      res.json({
+        data: teamInvites.map(ti => ({
+          _id: ti._id.toString(),
+          createdAt: ti.createdAt.toISOString(),
+          email: ti.email,
+          name: ti.name,
+          url: getTeamInviteUrl(ti.token),
+        })),
+      });
+    } catch (e) {
+      next(e);
     }
-    const teamInvites = await TeamInvite.find(
-      { teamId },
-      {
-        createdAt: 1,
-        email: 1,
-        name: 1,
-        token: 1,
-      },
-    );
-    res.json({
-      data: teamInvites.map(ti => ({
-        _id: ti._id.toString(),
-        createdAt: ti.createdAt.toISOString(),
-        email: ti.email,
-        name: ti.name,
-        url: getTeamInviteUrl(ti.token),
-      })),
-    });
-  } catch (e) {
-    next(e);
-  }
-});
+  },
+);
 
 router.delete(
   '/invitation/:id',
@@ -261,6 +311,7 @@ router.get('/members', async (req, res: TeamMembersExpRes, next) => {
       throw new Error(`User has no id`);
     }
     const teamUsers = await findUsersByTeam(teamId);
+    const admins = await getTeamAdminIds(teamId);
     res.json({
       data: teamUsers.map(user => ({
         ...pick(user.toJSON({ virtuals: true }), [
@@ -270,12 +321,65 @@ router.get('/members', async (req, res: TeamMembersExpRes, next) => {
           'hasPasswordAuth',
         ]),
         isCurrentUser: user._id.equals(userId),
+        role: admins.some(id => id.equals(user._id)) ? 'admin' : 'developer',
       })),
     });
   } catch (e) {
     next(e);
   }
 });
+
+router.patch(
+  '/member/:id/role',
+  requireAdmin,
+  validateRequest({
+    params: z.object({ id: objectIdSchema }),
+    body: z.object({ role: UserRoleSchema }).strict(),
+  }),
+  async (req, res, next) => {
+    try {
+      const { teamId, userId } = getNonNullUserWithTeam(req);
+      const member = await User.findOne({ _id: req.params.id, team: teamId });
+      if (!member) return res.sendStatus(404);
+      const { role } = req.body;
+      // Authorization and the last-admin check are part of the same atomic
+      // document update: two admins cannot concurrently demote each other.
+      const updated = await Team.findOneAndUpdate(
+        {
+          _id: teamId,
+          adminUserIds: userId,
+          ...(role === 'developer'
+            ? {
+                $or: [
+                  { adminUserIds: { $ne: member._id } },
+                  { 'adminUserIds.1': { $exists: true } },
+                ],
+              }
+            : {}),
+        },
+        role === 'admin'
+          ? { $addToSet: { adminUserIds: member._id } }
+          : { $pull: { adminUserIds: member._id } },
+        { new: true },
+      );
+      if (!updated)
+        return res.status(409).json({
+          message:
+            'Keep at least one admin. Refresh the team members before trying again.',
+        });
+      setBusinessContext({
+        teamId: teamId.toString(),
+        userId: userId.toString(),
+        'hyperdx.authorization.target_user_id': member._id.toString(),
+        'hyperdx.authorization.new_role': role,
+      });
+      roleChanges.add(1, { role });
+      return res.json({ role });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
 
 router.delete(
   '/member/:id',
@@ -295,6 +399,13 @@ router.delete(
       const userIdRequestingDelete = req.user?._id;
       if (!userIdRequestingDelete) {
         throw new Error(`Requesting user has no id`);
+      }
+
+      const admins = await getTeamAdminIds(teamId);
+      if (admins.some(id => id.toString() === userIdToDelete)) {
+        return res.status(409).json({
+          message: 'Change this member to developer before removing them.',
+        });
       }
 
       await deleteTeamMember(teamId, userIdToDelete, userIdRequestingDelete);

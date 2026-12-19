@@ -1,3 +1,4 @@
+import { MantineProvider } from '@mantine/core';
 import { UseQueryResult } from '@tanstack/react-query';
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -6,6 +7,7 @@ import {
   cleanedFacetName,
   FilterGroup,
   type FilterGroupProps,
+  mergeJsonFacets,
 } from '@/components/DBSearchPageFilters';
 import { NestedFilterGroup } from '@/components/DBSearchPageFilters/NestedFilterGroup';
 import {
@@ -13,9 +15,35 @@ import {
   groupFacetsByBaseName,
   parseMapFieldName,
 } from '@/components/DBSearchPageFilters/utils';
-import { useGetValuesDistribution } from '@/hooks/useMetadata';
+import {
+  useGetValueCounts,
+  useGetValuesDistribution,
+} from '@/hooks/useMetadata';
+import { usePermissions } from '@/usePermissions';
+
+jest.mock('@/usePermissions', () => ({
+  usePermissions: jest.fn(() => ({ canManageShared: true })),
+}));
 
 describe('cleanClickHouseExpression', () => {
+  it('labels Lucene JSON string and numeric extraction with the original field path', () => {
+    expect(
+      cleanedFacetName(
+        "if(JSONType(log, 'request.id') = 'String', JSONExtractString(log, 'request.id'), JSONExtractRaw(log, 'request.id'))",
+      ),
+    ).toBe('log.request.id');
+  });
+  it('gives extracted custom fields readable labels without changing their SQL', () => {
+    expect(cleanedFacetName("JSONExtractString(log, 'request.id')")).toBe(
+      'log.request.id',
+    );
+    expect(cleanedFacetName("arrayElement(json_payload, 'status_code')")).toBe(
+      'json_payload.status_code',
+    );
+    expect(
+      parseMapFieldName("JSONExtractString(log, 'request.id')"),
+    ).toBeNull();
+  });
   it('should remove toString wrapper', () => {
     expect(cleanClickHouseExpression('toString(ResourceAttributes)')).toBe(
       'ResourceAttributes',
@@ -50,6 +78,9 @@ describe('cleanClickHouseExpression', () => {
 });
 
 jest.mock('@/hooks/useMetadata', () => ({
+  useGetValueCounts: jest
+    .fn()
+    .mockReturnValue({ data: undefined, isFetching: false, error: undefined }),
   useGetValuesDistribution: jest
     .fn()
     .mockReturnValue({ data: undefined, isFetching: false, error: undefined }),
@@ -72,7 +103,7 @@ describe('cleanedFacetName', () => {
     it('should handle strings that do not start with toString', () => {
       expect(cleanedFacetName('notToString(field)')).toBe('notToString(field)');
       expect(cleanedFacetName("JSONExtractString(data, 'field')")).toBe(
-        "JSONExtractString(data, 'field')",
+        'data.field',
       );
     });
   });
@@ -151,7 +182,7 @@ describe('cleanedFacetName', () => {
         cleanedFacetName(
           "ResourceAttributes['http.request.headers.user-agent']",
         ),
-      ).toBe("ResourceAttributes['http.request.headers.user-agent']");
+      ).toBe('ResourceAttributes.http.request.headers.user-agent');
     });
   });
 
@@ -228,6 +259,31 @@ describe('cleanedFacetName', () => {
         'LogAttributes.http.url',
       );
     });
+  });
+});
+
+describe('mergeJsonFacets', () => {
+  it('merges raw and normalized native JSON keys into one field', () => {
+    expect(
+      mergeJsonFacets(
+        [
+          { key: 'Body.`service`.`name`', value: ['api'] },
+          { key: 'toString(Body.`service`.`name`)', value: ['worker'] },
+        ],
+        ['Body'],
+      ),
+    ).toEqual([
+      {
+        key: 'toString(Body.`service`.`name`)',
+        value: ['api', 'worker'],
+      },
+    ]);
+  });
+
+  it('does not treat similarly prefixed flat columns as JSON paths', () => {
+    expect(
+      mergeJsonFacets([{ key: 'BodyText', value: ['message'] }], ['Body']),
+    ).toEqual([{ key: 'BodyText', value: ['message'] }]);
   });
 });
 
@@ -410,7 +466,114 @@ describe('FilterGroup', () => {
     },
   };
 
-  it('should sort options alphabetically by default', () => {
+  it('requests facet values when a collapsed field is expanded', async () => {
+    const onExpand = jest.fn();
+    renderWithMantine(
+      <FilterGroup
+        {...defaultProps}
+        isDefaultExpanded={false}
+        onExpand={onExpand}
+      />,
+    );
+
+    await userEvent.click(screen.getByTestId('filter-group-control'));
+
+    expect(onExpand).toHaveBeenCalledTimes(1);
+  });
+
+  it('requests facet values for a field that starts expanded', () => {
+    const onExpand = jest.fn();
+    renderWithMantine(<FilterGroup {...defaultProps} onExpand={onExpand} />);
+
+    expect(onExpand).toHaveBeenCalledTimes(1);
+  });
+
+  it('requests facet values when distribution expands a collapsed field', async () => {
+    const onExpand = jest.fn();
+    renderWithMantine(
+      <FilterGroup
+        {...defaultProps}
+        isDefaultExpanded={false}
+        onExpand={onExpand}
+      />,
+    );
+
+    await userEvent.click(
+      screen.getByTestId('toggle-distribution-button-Test Filter'),
+    );
+
+    expect(onExpand).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not label a lazy field as having zero values before it loads', () => {
+    renderWithMantine(
+      <FilterGroup
+        {...defaultProps}
+        options={[]}
+        isDefaultExpanded={false}
+        showFilterCounts
+      />,
+    );
+
+    expect(screen.getByText('Test Filter')).toBeInTheDocument();
+    expect(screen.queryByText('(0)')).not.toBeInTheDocument();
+  });
+
+  it('shows loading instead of an empty result while lazy values are fetched', () => {
+    renderWithMantine(
+      <FilterGroup {...defaultProps} options={[]} optionsLoading />,
+    );
+
+    expect(screen.getByText('Loading...')).toBeInTheDocument();
+    expect(screen.queryByText('No options found')).not.toBeInTheDocument();
+  });
+
+  it('keeps selected values first and reorders the remainder on count refresh', () => {
+    const counts = jest.mocked(useGetValueCounts);
+    counts.mockReturnValue({
+      data: new Map([
+        ['apple', '3'],
+        ['banana', '54'],
+        ['zebra', '173'],
+      ]),
+      isFetching: false,
+      error: null,
+    } as ReturnType<typeof useGetValueCounts>);
+    const props = {
+      ...defaultProps,
+      showLogCounts: true,
+      selectedValues: {
+        included: new Set<string | boolean>(['apple']),
+        excluded: new Set<string | boolean>(),
+      },
+    };
+    const { rerender } = renderWithMantine(<FilterGroup {...props} />);
+    const labels = () =>
+      screen.getAllByText(/^(apple|banana|zebra)$/).map(e => e.textContent);
+    expect(labels()).toEqual(['apple', 'zebra', 'banana']);
+    counts.mockReturnValue({
+      data: new Map([
+        ['apple', '9007199254740993'],
+        ['banana', '9007199254740992'],
+        ['zebra', '0'],
+      ]),
+      isFetching: false,
+      error: null,
+    } as ReturnType<typeof useGetValueCounts>);
+    rerender(
+      <MantineProvider>
+        <FilterGroup {...props} />
+      </MantineProvider>,
+    );
+    expect(labels()).toEqual(['apple', 'banana', 'zebra']);
+    counts.mockReturnValue({
+      data: undefined,
+      isFetching: false,
+      error: null,
+    } as ReturnType<typeof useGetValueCounts>);
+  });
+
+  it('falls back to alphabetical order when log counts are unavailable', () => {
     renderWithMantine(<FilterGroup {...defaultProps} />);
 
     const options = screen.getAllByTestId(/filter-checkbox-.+-input/);
@@ -419,6 +582,150 @@ describe('FilterGroup', () => {
     expect(labels[0]).toHaveTextContent('apple');
     expect(labels[1]).toHaveTextContent('banana');
     expect(labels[2]).toHaveTextContent('zebra');
+  });
+
+  it('shows exact counts including zero without rounding large values', () => {
+    jest.mocked(useGetValueCounts).mockReturnValueOnce({
+      data: new Map([
+        ['apple', '9007199254740993'],
+        ['banana', '0'],
+        ['zebra', '23'],
+      ]),
+      isFetching: false,
+      error: null,
+    } as any);
+    renderWithMantine(<FilterGroup {...defaultProps} />);
+    expect(
+      screen.getByTestId('filter-count-Test Filter-apple'),
+    ).toHaveTextContent('9,007,199,254,740,993');
+    expect(
+      screen.getByTestId('filter-count-Test Filter-banana'),
+    ).toHaveTextContent('0');
+    expect(
+      screen.getByTestId('filter-count-Test Filter-zebra'),
+    ).toHaveTextContent('23');
+  });
+
+  it('sorts unselected values by matching log count', () => {
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion
+    jest.mocked(useGetValueCounts).mockReturnValueOnce({
+      data: new Map([
+        ['apple', '9007199254740992'],
+        ['banana', '9007199254740993'],
+        ['zebra', '5'],
+      ]),
+      isFetching: false,
+      error: null,
+    } as unknown as ReturnType<typeof useGetValueCounts>);
+
+    renderWithMantine(<FilterGroup {...defaultProps} />);
+
+    const labels = screen.getAllByText(/apple|banana|zebra/);
+    expect(labels[0]).toHaveTextContent('banana');
+    expect(labels[1]).toHaveTextContent('apple');
+    expect(labels[2]).toHaveTextContent('zebra');
+  });
+
+  it('keeps selected values above higher-count unselected values', () => {
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion
+    jest.mocked(useGetValueCounts).mockReturnValueOnce({
+      data: new Map([
+        ['apple', '1'],
+        ['banana', '5'],
+        ['zebra', '10'],
+      ]),
+      isFetching: false,
+      error: null,
+    } as unknown as ReturnType<typeof useGetValueCounts>);
+
+    renderWithMantine(
+      <FilterGroup
+        {...defaultProps}
+        selectedValues={{
+          included: new Set(['apple']),
+          excluded: new Set(),
+        }}
+      />,
+    );
+
+    const labels = screen.getAllByText(/apple|banana|zebra/);
+    expect(labels[0]).toHaveTextContent('apple');
+    expect(labels[1]).toHaveTextContent('zebra');
+    expect(labels[2]).toHaveTextContent('banana');
+  });
+
+  it('retains previous counts with a refresh failure explanation', () => {
+    jest.mocked(useGetValueCounts).mockReturnValueOnce({
+      data: new Map([['apple', '12']]),
+      isFetching: false,
+      error: new Error('Limit exceeded'),
+    } as any);
+    renderWithMantine(<FilterGroup {...defaultProps} />);
+    expect(
+      screen.getByTestId('filter-count-Test Filter-apple'),
+    ).toHaveTextContent('12');
+    expect(
+      screen.getByTestId('filter-count-Test Filter-apple'),
+    ).toHaveAttribute('aria-label', expect.stringContaining('Refresh failed'));
+  });
+
+  it('does not request counts for collapsed fields or when disabled', () => {
+    jest.mocked(useGetValueCounts).mockClear();
+    const { unmount } = renderWithMantine(
+      <FilterGroup {...defaultProps} isDefaultExpanded={false} />,
+    );
+    expect(useGetValueCounts).not.toHaveBeenCalled();
+    unmount();
+    renderWithMantine(<FilterGroup {...defaultProps} showLogCounts={false} />);
+    expect(useGetValueCounts).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enabled: false }),
+    );
+    expect(
+      screen.queryByTestId('filter-count-Test Filter-apple'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('keeps numbers visible during refresh without a per-value spinner', () => {
+    jest.mocked(useGetValueCounts).mockReturnValueOnce({
+      data: new Map([['apple', '12']]),
+      isFetching: true,
+      error: null,
+    } as any);
+    renderWithMantine(<FilterGroup {...defaultProps} />);
+    expect(
+      screen.getByTestId('filter-count-Test Filter-apple'),
+    ).toHaveAttribute(
+      'aria-label',
+      expect.stringContaining('Updating; showing the previous completed count'),
+    );
+    expect(
+      screen.getByTestId('filter-count-Test Filter-apple'),
+    ).toHaveTextContent('12');
+    expect(
+      screen.getByTestId('filter-count-Test Filter-apple').querySelector('svg'),
+    ).toBeNull();
+  });
+
+  it('displays accumulating counts as lower bounds, including partial zero', () => {
+    jest.mocked(useGetValueCounts).mockReturnValueOnce({
+      data: new Map([
+        ['apple', '12'],
+        ['banana', '0'],
+      ]),
+      isFetching: true,
+      isPartial: true,
+      error: null,
+    } as any);
+    renderWithMantine(<FilterGroup {...defaultProps} />);
+    expect(
+      screen.getByTestId('filter-count-Test Filter-apple'),
+    ).toHaveTextContent('≥12');
+    expect(
+      screen.getByTestId('filter-count-Test Filter-banana'),
+    ).toHaveTextContent('≥0');
+    expect(
+      screen.getByText('Counts so far · counting older logs'),
+    ).toBeInTheDocument();
   });
 
   it('should show selected items first, then sort alphabetically', () => {
@@ -500,6 +807,24 @@ describe('FilterGroup', () => {
     expect(labels[0]).toHaveTextContent('~99%'); // apple
     expect(labels[1]).toHaveTextContent('<1%'); // zebra
     expect(labels[2]).toHaveTextContent('<1%'); // banana
+  });
+
+  it('keeps developer columns fixed while leaving personal filters available', () => {
+    jest.mocked(usePermissions).mockReturnValueOnce({ canManageShared: false });
+    const onColumnToggle = jest.fn();
+    renderWithMantine(
+      <FilterGroup {...defaultProps} onColumnToggle={onColumnToggle} />,
+    );
+    expect(
+      screen.queryByTestId('toggle-distribution-button-Test Filter'),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('toggle-column-button-Test Filter'),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getAllByTestId(/filter-checkbox-.+-input/).length,
+    ).toBeGreaterThan(0);
+    expect(onColumnToggle).not.toHaveBeenCalled();
   });
 
   it('should handle excluded items', () => {
@@ -721,5 +1046,43 @@ describe('NestedFilterGroup', () => {
     // Reopen the group — should not be stuck closed
     await userEvent.click(control);
     expect(panel).toHaveAttribute('aria-hidden', 'false');
+  });
+});
+
+describe('first-results priority for saved filter values', () => {
+  it('does not start value counts for an expanded pinned field before log results are ready', () => {
+    jest.mocked(useGetValueCounts).mockClear();
+    renderWithMantine(
+      <FilterGroup
+        name="pod_name"
+        options={[{ value: 'saved-pod', label: 'saved-pod' }]}
+        selectedValues={{
+          included: new Set(['saved-pod']),
+          excluded: new Set(),
+        }}
+        onChange={jest.fn()}
+        onClearClick={jest.fn()}
+        onOnlyClick={jest.fn()}
+        onExcludeClick={jest.fn()}
+        valuePins={{ isPinned: () => true, onPinClick: jest.fn() }}
+        onLoadMore={jest.fn()}
+        loadMoreLoading={false}
+        hasLoadedMore={false}
+        isDefaultExpanded
+        showLogCounts
+        queryEnabled={false}
+        chartConfig={{
+          connection: 'conn',
+          from: { databaseName: 'db', tableName: 'logs' },
+          timestampValueExpression: 'timestamp',
+          select: '',
+          where: '',
+          dateRange: [new Date(0), new Date(1000)],
+        }}
+      />,
+    );
+    expect(useGetValueCounts).toHaveBeenCalledWith(
+      expect.objectContaining({ enabled: false }),
+    );
   });
 });

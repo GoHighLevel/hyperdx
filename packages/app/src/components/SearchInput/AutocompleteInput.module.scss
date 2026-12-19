@@ -4,6 +4,58 @@
   min-height: var(--autocomplete-base-height, 36px);
 }
 
+.inputContainer {
+  position: relative;
+}
+
+.commentHighlightEnabled {
+  textarea {
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+    caret-color: var(--color-text);
+  }
+
+  textarea::placeholder {
+    color: var(--mantine-color-placeholder);
+    -webkit-text-fill-color: var(--mantine-color-placeholder);
+  }
+}
+
+.commentOverlay {
+  position: absolute;
+  z-index: 1;
+  top: 1px;
+  left: 1px;
+  margin: 0;
+  overflow: hidden;
+  pointer-events: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  color: var(--color-text);
+  font-family: inherit;
+  font-size: var(--mantine-font-size-sm);
+  line-height: var(--mantine-line-height-sm);
+}
+
+.size-xs {
+  padding: 5px 10px;
+  font-size: var(--mantine-font-size-xs);
+}
+
+.size-sm {
+  padding: 7px 12px;
+}
+
+.size-lg {
+  padding: 9px 16px;
+  font-size: var(--mantine-font-size-lg);
+}
+
+.commentedLine {
+  color: var(--mantine-color-violet-4);
+}
+
 /* The measured right section: an optional adornment, then the language switch */
 .rightSection {
   display: flex;
@@ -27,11 +79,7 @@
   }
 
   &.focused {
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    z-index: 100;
+    position: relative;
     box-shadow: var(--mb-shadow, var(--mantine-shadow-xs));
     border-bottom: 2px solid var(--color-bg-brand) !important;
   }
@@ -90,10 +138,23 @@
 
 .suggestionItem {
   padding: 0.5rem 0.75rem;
+  overflow-wrap: anywhere;
+  cursor: pointer;
 
   &.selected {
     background-color: var(--color-bg-muted);
   }
+}
+
+.suggestionsList {
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.keyboardHint {
+  padding: 0.5rem 0.75rem 0;
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
 }
 
 .suggestionLabel {

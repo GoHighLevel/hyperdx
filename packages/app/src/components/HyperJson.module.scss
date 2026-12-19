@@ -1,11 +1,18 @@
 .container {
+  --color-json-key: var(--color-text-muted);
+  --color-json-string: color-mix(
+    in srgb,
+    var(--color-chart-info) 45%,
+    var(--color-text) 55%
+  );
+
   display: flex;
   height: 100%;
   width: 100%;
   flex-direction: column;
   padding: var(--mantine-spacing-xs);
-  font-size: 12px;
-  font-family: var(--font-ibm-plex-mono);
+  font-size: var(--log-font-size, 10px);
+  font-family: var(--font-roboto-mono, var(--font-ibm-plex-mono)), monospace;
 }
 
 .withTabulate {
@@ -138,7 +145,7 @@
 
 .jsonBtn {
   display: block;
-  color: var(--color-text-secondary);
+  color: var(--color-text-muted);
   cursor: pointer;
   background-color: var(--color-bg-muted);
   font-size: 11px;

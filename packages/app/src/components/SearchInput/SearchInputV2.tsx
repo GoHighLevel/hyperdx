@@ -23,6 +23,7 @@ import {
   useAutoCompleteOptions,
 } from '@/hooks/useAutoCompleteOptions';
 import { useMetadataWithSettings } from '@/hooks/useMetadata';
+import { formatColumnEquals } from '@/utils';
 
 import AutocompleteInput from './AutocompleteInput';
 
@@ -36,7 +37,7 @@ export class LuceneLanguageFormatter implements ILanguageFormatter {
     return `${f.path.join('.')} (${f.jsType})`;
   }
   formatKeyValPair(key: string, value: string): string {
-    return `${key}:"${value}"`;
+    return formatColumnEquals(key, value, false);
   }
 }
 
@@ -56,6 +57,7 @@ export default function SearchInputV2({
   dateRange,
   sourceId,
   enableVariables = false,
+  enableCommentToggle = false,
   'data-testid': dataTestId,
   ...props
 }: {
@@ -71,6 +73,7 @@ export default function SearchInputV2({
   dateRange?: [Date, Date];
   sourceId?: string;
   enableVariables?: boolean;
+  enableCommentToggle?: boolean;
   'data-testid'?: string;
 } & UseControllerProps<any> &
   TableConnectionChoice) {
@@ -80,6 +83,8 @@ export default function SearchInputV2({
 
   const metadata = useMetadataWithSettings();
   const ref = useRef<HTMLTextAreaElement>(null);
+  const [isSearchInputFocused, setIsSearchInputFocused] = useState(false);
+  const [cursorPosition, setCursorPosition] = useState<number>();
   const [parsedEnglishQuery, setParsedEnglishQuery] = useState<string>('');
 
   // Bare `$name` references only, no macros
@@ -109,7 +114,8 @@ export default function SearchInputV2({
       additionalSuggestions,
       dateRange,
       sourceId,
-      inputRef: ref,
+      cursorPosition,
+      enabled: isSearchInputFocused,
     },
   );
 
@@ -143,6 +149,8 @@ export default function SearchInputV2({
   return (
     <AutocompleteInput
       inputRef={ref}
+      onCursorChange={setCursorPosition}
+      onFocusChange={setIsSearchInputFocused}
       value={value}
       onChange={onChange}
       placeholder={placeholder}
@@ -150,12 +158,15 @@ export default function SearchInputV2({
       variableOptions={variableOptions}
       isLoadingValues={isLoadingValues}
       tokenInfo={tokenInfo}
+      showSuggestionsOnEmpty
+      suggestionsHeader="Fields"
       size={size}
       zIndex={zIndex}
       language={language}
       onLanguageChange={onLanguageChange}
       onSubmit={onSubmit}
       queryHistoryType={queryHistoryType}
+      enableCommentToggle={enableCommentToggle}
       data-testid={dataTestId}
       rightAdornment={
         hasVariableIssues(variableIssues) ? (

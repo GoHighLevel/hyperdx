@@ -8,6 +8,7 @@ import { FilterGroup } from '@/components/DBSearchPageFilters';
 import classes from '@styles/SearchPage.module.scss';
 
 type NestedFilterGroupProps = {
+  queryEnabled?: boolean;
   name: string;
   childFilters: {
     key: string;
@@ -32,9 +33,13 @@ type NestedFilterGroupProps = {
   onToggleSharedFieldPin?: (key: string) => void;
   isSharedFieldPinned?: (key: string) => boolean;
   showFilterCounts?: boolean;
+  showLogCounts?: boolean;
   onColumnToggle?: (column: string) => void;
+  summarySourceId?: string;
   displayedColumns?: string[];
   onLoadMore: (key: string) => void;
+  onFieldExpand?: (key: string) => void;
+  loadingFieldKey?: string;
   loadMoreLoading: Record<string, boolean>;
   hasLoadedMore: Record<string, boolean>;
   isDefaultExpanded?: boolean;
@@ -63,9 +68,14 @@ export const NestedFilterGroup = ({
   onToggleSharedFieldPin,
   isSharedFieldPinned,
   showFilterCounts,
+  showLogCounts,
+  queryEnabled = true,
   onColumnToggle,
+  summarySourceId,
   displayedColumns,
   onLoadMore,
+  onFieldExpand,
+  loadingFieldKey,
   loadMoreLoading,
   hasLoadedMore,
   isDefaultExpanded,
@@ -202,6 +212,7 @@ export const NestedFilterGroup = ({
                           }}
                         >
                           <FilterGroup
+                            summarySourceId={summarySourceId}
                             data-testid={`nested-filter-group-${child.key}`}
                             name={child.propertyPath}
                             distributionKey={child.sqlKey ?? child.key}
@@ -209,7 +220,10 @@ export const NestedFilterGroup = ({
                               value: value,
                               label: value.toString(),
                             }))}
-                            optionsLoading={false}
+                            optionsLoading={
+                              loadingFieldKey === child.key &&
+                              child.value.length === 0
+                            }
                             selectedValues={childSelectedValues}
                             onChange={value => onChange(child.key, value)}
                             onClearClick={() => onClearClick(child.key)}
@@ -247,11 +261,14 @@ export const NestedFilterGroup = ({
                               child.sqlKey ?? child.key,
                             )}
                             onLoadMore={() => onLoadMore(child.key)}
+                            onExpand={() => onFieldExpand?.(child.key)}
                             loadMoreLoading={
                               loadMoreLoading[child.key] || false
                             }
                             hasLoadedMore={hasLoadedMore[child.key] || false}
                             showFilterCounts={showFilterCounts}
+                            showLogCounts={showLogCounts}
+                            queryEnabled={queryEnabled}
                             isDefaultExpanded={childHasSelections}
                             chartConfig={chartConfig}
                             isLive={isLive}

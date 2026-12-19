@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useQueryState } from 'nuqs';
 import {
   ClickHouseQueryError,
@@ -6,31 +6,31 @@ import {
 } from '@hyperdx/common-utils/dist/clickhouse';
 import {
   BuilderChartConfigWithDateRange,
-  TSource,
+  SourceKind,
 } from '@hyperdx/common-utils/dist/types';
 import { SortingState } from '@tanstack/react-table';
 
 import { RowWhereResult, WithClause } from '@/hooks/useRowWhere';
 import { useSource } from '@/source';
-import TabBar from '@/TabBar';
-import { useLocalStorage } from '@/utils';
 import { parseAsStringEncoded } from '@/utils/queryParsers';
 
 import { ChartErrorStateVariant } from './charts/ChartErrorState';
-import { RowDataPanel, useRowData } from './DBRowDataPanel';
-import { RowOverviewPanel } from './DBRowOverviewPanel';
+import DirectTraceSidePanel, {
+  TraceSidePanelSelection,
+} from './Search/DirectTraceSidePanel';
 import DBRowSidePanel, {
   RowSidePanelContext,
   RowSidePanelContextProps,
 } from './DBRowSidePanel';
-import { DBRowSidePanelErrorState } from './DBRowSidePanelErrorState';
 import { DBRowTableVariant, DBSqlRowTable } from './DBRowTable';
+import InlineLogDetails from './InlineLogDetails';
 
 interface Props {
   sourceId: string;
   config: BuilderChartConfigWithDateRange;
   onError?: (error: Error | ClickHouseQueryError) => void;
   onScroll?: (scrollTop: number) => void;
+  onInitialResultsReady?: () => void;
   onSidebarOpen?: (rowId: string) => void;
   onExpandedRowsChange?: (hasExpandedRows: boolean) => void;
   onPropertyAddClick?: (keyPath: string, value: string) => void;
@@ -62,12 +62,14 @@ export default function DBSqlRowTableWithSideBar({
   config,
   onError,
   onScroll,
+  onInitialResultsReady,
   context,
   onExpandedRowsChange,
   denoiseResults,
   collapseAllRows,
   isLive,
   enabled,
+  queryKeyPrefix = 'dbSqlRowTable',
   onSidebarOpen,
   onSortingChange,
   initialSortBy,
@@ -80,9 +82,27 @@ export default function DBSqlRowTableWithSideBar({
   keepOpenSelector = DEFAULT_KEEP_OPEN_SELECTOR,
 }: Props) {
   const { data: sourceData } = useSource({ id: sourceId });
+  const { data: traceSource } = useSource({
+    id:
+      sourceData?.kind === SourceKind.Log
+        ? sourceData.traceSourceId
+        : undefined,
+    kinds: [SourceKind.Trace],
+    traceForLogSourceId:
+      sourceData?.kind === SourceKind.Log ? sourceId : undefined,
+  });
   const [rowId, setRowId] = useQueryState('rowWhere', parseAsStringEncoded);
   const [rowSource, setRowSource] = useQueryState('rowSource');
   const [aliasWith, setAliasWith] = useState<WithClause[]>([]);
+  const [activeTrace, setActiveTrace] =
+    useState<TraceSidePanelSelection | null>(null);
+  useEffect(() => setActiveTrace(null), [sourceId]);
+  const onOpenRowTrace = useCallback(
+    (selection: TraceSidePanelSelection) => {
+      setActiveTrace({ ...selection, traceSourceId: traceSource?.id });
+    },
+    [traceSource?.id],
+  );
 
   const onOpenSidebar = useCallback(
     (rowWhere: RowWhereResult) => {
@@ -104,14 +124,18 @@ export default function DBSqlRowTableWithSideBar({
         return <div className="p-3 text-muted">Loading...</div>;
       }
       return (
-        <RowOverviewPanelWrapper
+        <InlineLogDetails
           source={sourceData}
           rowId={r.id}
           aliasWith={r.aliasWith}
+          onOpenTrace={onOpenRowTrace}
+          onOpenDetails={() =>
+            onOpenSidebar({ where: r.id, aliasWith: r.aliasWith ?? [] })
+          }
         />
       );
     },
-    [sourceData],
+    [sourceData, onOpenRowTrace, onOpenSidebar],
   );
 
   return (
@@ -133,12 +157,18 @@ export default function DBSqlRowTableWithSideBar({
         highlightedLineId={rowId ?? undefined}
         enabled={enabled}
         isLive={isLive ?? true}
-        queryKeyPrefix={'dbSqlRowTable'}
+        inspectionActive={
+          activeTrace != null ||
+          (rowId != null && (rowSource === sourceId || !rowSource))
+        }
+        queryKeyPrefix={queryKeyPrefix}
         onSortingChange={onSortingChange}
         denoiseResults={denoiseResults}
         initialSortBy={initialSortBy}
         renderRowDetails={renderRowDetails}
+        onOpenTrace={onOpenRowTrace}
         onScroll={onScroll}
+        onInitialResultsReady={onInitialResultsReady}
         onError={onError}
         onExpandedRowsChange={onExpandedRowsChange}
         collapseAllRows={collapseAllRows}
@@ -148,79 +178,20 @@ export default function DBSqlRowTableWithSideBar({
         errorVariant={errorVariant}
         onResolvedColumnsChange={onResolvedColumnsChange}
       />
-    </RowSidePanelContext>
-  );
-}
-
-enum InlineTab {
-  Overview = 'overview',
-  ColumnValues = 'columnValues',
-}
-
-function RowOverviewPanelWrapper({
-  source,
-  rowId,
-  aliasWith,
-}: {
-  source: TSource;
-  rowId: string;
-  aliasWith?: WithClause[];
-}) {
-  // Use localStorage to persist the selected tab
-  const [activeTab, setActiveTab] = useLocalStorage<InlineTab>(
-    'hdx-expanded-row-default-tab',
-    InlineTab.ColumnValues,
-  );
-
-  // Surface the same error state the row side panel shows (e.g. `SELECT *`
-  // failures on Distributed/Merge tables) rather than silently rendering an
-  // empty expanded row. Both tabs load the same row data, so a failure here
-  // affects the whole expanded row.
-  const { isError, error } = useRowData({ source, rowId, aliasWith });
-
-  if (isError && error) {
-    return (
-      <div className="position-relative">
-        <div className="px-3 py-3">
-          <DBRowSidePanelErrorState error={error} source={source} />
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="position-relative">
-      <div className="px-3 pt-2 position-relative">
-        <TabBar
-          className="fs-8"
-          items={[
-            {
-              text: 'Overview',
-              value: InlineTab.Overview,
-            },
-            {
-              text: 'Column Values',
-              value: InlineTab.ColumnValues,
-            },
-          ]}
-          activeItem={activeTab}
-          onClick={setActiveTab}
+      {activeTrace && (
+        <DirectTraceSidePanel
+          key={`${activeTrace.traceId}:${activeTrace.focusDate.getTime()}`}
+          {...activeTrace}
+          opened
+          onClose={() => setActiveTrace(null)}
+          onSourceChange={traceSourceId =>
+            setActiveTrace(previous =>
+              previous ? { ...previous, traceSourceId } : null,
+            )
+          }
+          closeOnClickOutside={false}
         />
-      </div>
-      <div>
-        {activeTab === InlineTab.Overview && (
-          <div className="inline-overview-panel">
-            <RowOverviewPanel
-              source={source}
-              rowId={rowId}
-              aliasWith={aliasWith}
-            />
-          </div>
-        )}
-        {activeTab === InlineTab.ColumnValues && (
-          <RowDataPanel source={source} rowId={rowId} aliasWith={aliasWith} />
-        )}
-      </div>
-    </div>
+      )}
+    </RowSidePanelContext>
   );
 }

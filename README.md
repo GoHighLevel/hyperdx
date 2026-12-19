@@ -65,6 +65,11 @@ can view the different deployment options in our
 
 > We recommend at least 4GB of RAM and 2 cores for testing.
 
+Set `HDX_AUTO_HISTOGRAM_MAX_HOURS` on the HyperDX app to control how much
+time log search charts cover automatically. It defaults to 6 hours. For
+longer ranges, search results load immediately and the chart loads when
+you select **Load chart**.
+
 ### Hosted ClickHouse Cloud
 
 You can also deploy HyperDX with ClickHouse Cloud, you can

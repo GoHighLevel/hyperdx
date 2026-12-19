@@ -1,3 +1,4 @@
+import { chunk } from 'lodash';
 import {
   chSqlToAliasMap,
   ClickHouseQueryError,
@@ -24,6 +25,10 @@ import {
   isPromqlChartConfig,
   isRawSqlChartConfig,
 } from '@hyperdx/common-utils/dist/guards';
+import {
+  getLuceneFields,
+  getSearchQueryTraits,
+} from '@hyperdx/common-utils/dist/queryParser';
 import { format } from '@hyperdx/common-utils/dist/sqlFormatter';
 import {
   BuilderChartConfigWithOptDateRange,
@@ -45,6 +50,11 @@ import { IS_MTVIEWS_ENABLED } from '@/config';
 import { buildMTViewSelectQuery } from '@/hdxMTViews';
 import { useMetadataWithSettings } from '@/hooks/useMetadata';
 import { useSource } from '@/source';
+import {
+  resolvePromqlQueryStep,
+  substitutePromqlRangeMacros,
+} from '@/utils/promqlQueryStep';
+import { runSearchAnalytics } from '@/utils/searchQueryScheduler';
 import { generateTimeWindowsDescending } from '@/utils/searchWindows';
 
 import { useMVOptimizationExplanation } from './useMVOptimizationExplanation';
@@ -59,6 +69,8 @@ interface AdditionalUseQueriedChartConfigOptions {
    */
   enableQueryChunking?: boolean;
   enableParallelQueries?: boolean;
+  /** Evaluate PromQL number tiles once, at the selected end time. */
+  promqlInstant?: boolean;
 }
 
 type TimeWindow = {
@@ -73,6 +85,31 @@ type TQueryFnData = Pick<ResponseJSON<any>, 'data' | 'meta' | 'rows'> & {
 type TChunk = {
   chunk: ResponseJSON<Record<string, string | number>>;
   isComplete: boolean;
+};
+
+const isFilteredSearchChart = (config: ChartConfigWithOptDateRange) => {
+  if (
+    !isBuilderChartConfig(config) ||
+    config.whereLanguage !== 'lucene' ||
+    typeof config.where !== 'string'
+  )
+    return false;
+  const idFields = [
+    'trace_id',
+    'TraceId',
+    'traceId',
+    'request_id',
+    'requestId',
+    'RequestId',
+  ];
+  const traits = getSearchQueryTraits(config.where, idFields);
+  return (
+    traits.hasKeyword ||
+    getLuceneFields(config.where).some(
+      field =>
+        field.includes('.') || (!traits.hasExactId && idFields.includes(field)),
+    )
+  );
 };
 
 const shouldUseChunking = (
@@ -101,10 +138,13 @@ export const getGranularityAlignedTimeWindows = (
   windowDurationsSeconds?: number[],
 ): TimeWindow[] => {
   const [startDate, endDate] = config.dateRange;
+  // Filtered histograms can inspect many matches even with an index.
+  // Keep each request bounded and publish complete buckets progressively.
+  const hasSearchFilter = isFilteredSearchChart(config);
   const windowsUnaligned = generateTimeWindowsDescending(
     startDate,
     endDate,
-    windowDurationsSeconds,
+    windowDurationsSeconds ?? (hasSearchFilter ? [900, 3600] : undefined),
   );
 
   const granularity =
@@ -198,41 +238,77 @@ async function* fetchDataInChunks({
     ? { readonly: '2' }
     : {};
 
+  const queryWindow = (
+    windowedConfig: ChartConfigWithOptDateRange,
+    requestSignal: AbortSignal,
+  ) => {
+    const execute = () =>
+      clickhouseClient.queryChartConfig({
+        config: windowedConfig,
+        metadata,
+        opts: {
+          abort_signal: requestSignal,
+          ...(enableParallelQueries
+            ? { clickhouse_settings: clickHouseSettings }
+            : {}),
+        },
+        querySettings,
+      });
+    return isFilteredSearchChart(config)
+      ? runSearchAnalytics(config.connection, requestSignal, execute)
+      : execute();
+  };
+
   if (enableParallelQueries) {
-    // fetch in parallel
-    const promises = windows.map(async (w, index) => {
-      const windowedConfig = windowedConfigFor(w);
-      return {
-        index,
-        queryResult: await clickhouseClient.queryChartConfig({
-          config: windowedConfig,
-          metadata,
-          opts: {
-            abort_signal: signal,
-            clickhouse_settings: clickHouseSettings,
-          },
-          querySettings,
-        }),
-      };
-    });
-    const remainingPromises = [...promises];
-    const bufferedChunks = new Array(windows.length);
-    let flushed = 0;
-    for (let i = 0; i < promises.length; i++) {
-      // receive any promise in the array that resolves
-      const { index, queryResult } = await Promise.race(remainingPromises);
-      // add to an ordered buffer array, keeping in mind the flushed count thus far
-      bufferedChunks[index - flushed] = queryResult;
-      // use promises array (doesn't change in size) to find the index in the ever-changing remainingPromises array
-      const resolvedPromiseIdx = remainingPromises.indexOf(promises[index]);
-      // use found index to remove entry from remainingPromises
-      remainingPromises.splice(resolvedPromiseIdx, 1);
-      // while bufferedChunks has in-ordered data, flush it
-      while (bufferedChunks.length > 0 && bufferedChunks[0] !== undefined) {
-        // remove data from front so that it always arrives in order
-        const chunk = bufferedChunks.shift();
-        yield { chunk, isComplete: bufferedChunks.length === 0 };
-        flushed += 1;
+    // Field and free-text searches share capacity across panels and keep
+    // complete buckets ordered while older windows are still running.
+    const groups = isFilteredSearchChart(config)
+      ? chunk(windows, 2)
+      : [windows];
+    for (const [groupIndex, group] of groups.entries()) {
+      if (signal.aborted) return;
+      const groupController = new AbortController();
+      const abortGroup = () => groupController.abort();
+      signal.addEventListener('abort', abortGroup, { once: true });
+      try {
+        const promises = group.map(async (w, index) => {
+          const windowedConfig = windowedConfigFor(w);
+          return {
+            index,
+            queryResult: await queryWindow(
+              windowedConfig,
+              groupController.signal,
+            ),
+          };
+        });
+        const remainingPromises = [...promises];
+        const bufferedChunks = new Array(group.length);
+        let flushed = 0;
+        for (let i = 0; i < promises.length; i++) {
+          // receive any promise in the array that resolves
+          const { index, queryResult } = await Promise.race(remainingPromises);
+          // add to an ordered buffer array, keeping in mind the flushed count thus far
+          bufferedChunks[index - flushed] = queryResult;
+          // use promises array (doesn't change in size) to find the index in the ever-changing remainingPromises array
+          const resolvedPromiseIdx = remainingPromises.indexOf(promises[index]);
+          // use found index to remove entry from remainingPromises
+          remainingPromises.splice(resolvedPromiseIdx, 1);
+          // while bufferedChunks has in-ordered data, flush it
+          while (bufferedChunks.length > 0 && bufferedChunks[0] !== undefined) {
+            // remove data from front so that it always arrives in order
+            const chunk = bufferedChunks.shift();
+            yield {
+              chunk,
+              isComplete:
+                groupIndex === groups.length - 1 && bufferedChunks.length === 0,
+            };
+            flushed += 1;
+          }
+        }
+      } finally {
+        // Stop a failed group's peer before a retry starts new requests.
+        abortGroup();
+        signal.removeEventListener('abort', abortGroup);
       }
     }
     return;
@@ -242,14 +318,8 @@ async function* fetchDataInChunks({
   for (let i = 0; i < windows.length; i++) {
     const windowedConfig = windowedConfigFor(windows[i]);
 
-    const result = await clickhouseClient.queryChartConfig({
-      config: windowedConfig,
-      metadata,
-      opts: {
-        abort_signal: signal,
-      },
-      querySettings,
-    });
+    if (signal.aborted) return;
+    const result = await queryWindow(windowedConfig, signal);
 
     yield { chunk: result, isComplete: i === windows.length - 1 };
   }
@@ -300,6 +370,7 @@ export function useQueriedChartConfig(
     AdditionalUseQueriedChartConfigOptions,
 ) {
   const { enabled = true } = options ?? {};
+  const promqlInstant = isPromqlChartConfig(config) && !!options?.promqlInstant;
   const clickhouseClient = useClickhouseClient();
   const queryClient = useQueryClient();
   const metadata = useMetadataWithSettings();
@@ -316,54 +387,41 @@ export function useQueriedChartConfig(
   });
 
   const query = useQuery<TQueryFnData, ClickHouseQueryError | Error>({
-    // Include enableQueryChunking in the query key to ensure that queries with the
-    // same config but different enableQueryChunking values do not share a query
-    queryKey: [
-      config,
-      options?.enableQueryChunking ?? false,
-      options?.enableParallelQueries ?? false,
-    ],
     // TODO: Replace this with `streamedQuery` when it is no longer experimental. Use 'replace' refetch mode.
     // https://tanstack.com/query/latest/docs/reference/streamedQuery
     queryFn: async context => {
       // PromQL queries go through the Prometheus API route, not ClickHouse proxy
       if (isPromqlChartConfig(config) && config.dateRange) {
         // Expand dashboard variables in the PromQL expression before sending to Prometheus API.
-        const { promqlExpression } =
+        const { promqlExpression: variableExpandedExpression } =
           substitutePromqlChartConfigVariables(config);
         const [startDate, endDate] = config.dateRange;
         const startSec = startDate.getTime() / 1000;
         const endSec = endDate.getTime() / 1000;
+        const promqlExpression = substitutePromqlRangeMacros(
+          variableExpandedExpression,
+          config.dateRange,
+        );
 
-        // Convert HyperDX granularity ("5 minute") to Prometheus step ("300s")
-        let stepStr = '60s';
-        if (config.granularity && config.granularity !== 'auto') {
-          const granToSec: Record<string, number> = {
-            '15 second': 15,
-            '30 second': 30,
-            '1 minute': 60,
-            '5 minute': 300,
-            '10 minute': 600,
-            '15 minute': 900,
-            '30 minute': 1800,
-            '1 hour': 3600,
-            '2 hour': 7200,
-            '6 hour': 21600,
-            '12 hour': 43200,
-            '1 day': 86400,
-          };
-          stepStr = `${granToSec[config.granularity] ?? 60}s`;
-        }
-
-        const resp = await prometheusApi.queryRange({
+        const params = {
           query: promqlExpression,
-          start: startSec,
-          end: endSec,
-          step: stepStr,
           connectionId: config.connection,
           database: config.from?.databaseName,
           table: config.from?.tableName,
-        });
+        };
+        // Instant queries preserve expression lookbacks without evaluating the
+        // same number at every step or passing through range-splitting caches.
+        const resp = promqlInstant
+          ? await prometheusApi.queryInstant({ ...params, time: endSec })
+          : await prometheusApi.queryRange({
+              ...params,
+              start: startSec,
+              end: endSec,
+              step: resolvePromqlQueryStep(
+                config.dateRange,
+                config.granularity,
+              ),
+            });
 
         if (resp.status !== 'success' || !resp.data) {
           throw new Error(resp.error ?? 'PromQL query failed');
@@ -480,6 +538,15 @@ export function useQueriedChartConfig(
     retry: 1,
     refetchOnWindowFocus: false,
     ...options,
+    // Even caller-supplied keys must distinguish number and time-series queries.
+    queryKey: [
+      ...(options?.queryKey ?? [
+        config,
+        options?.enableQueryChunking ?? false,
+        options?.enableParallelQueries ?? false,
+      ]),
+      ...(promqlInstant ? ['promql-instant'] : []),
+    ],
     enabled: enabled && !isLoadingMVOptimization && !isSourceLoading,
   });
 

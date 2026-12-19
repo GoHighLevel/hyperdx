@@ -14,6 +14,7 @@ import {
 } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import {
+  IconApi,
   IconBook,
   IconBrandDiscord,
   IconBug,
@@ -22,6 +23,7 @@ import {
   IconChevronDown,
   IconChevronRight,
   IconChevronUp,
+  IconEye,
   IconKeyboard,
   IconLogout,
   IconSettings,
@@ -72,6 +74,10 @@ type AppNavUserMenuProps = {
   teamName?: string;
   logoutUrl?: string | null;
   onClickUserPreferences?: () => void;
+  isViewingAsDeveloper?: boolean;
+  onToggleDeveloperView?: () => void;
+  showTeamSettings?: boolean;
+  showPersonalApiSettings?: boolean;
 };
 
 const getUserInitials = (userName: string) => {
@@ -89,6 +95,10 @@ export const AppNavUserMenu = ({
   teamName,
   logoutUrl,
   onClickUserPreferences,
+  isViewingAsDeveloper,
+  onToggleDeveloperView,
+  showTeamSettings = true,
+  showPersonalApiSettings = false,
 }: AppNavUserMenuProps) => {
   const { isCollapsed } = React.use(AppNavContext);
   const resolvedUserName = userName.trim() || 'User';
@@ -146,9 +156,19 @@ export const AppNavUserMenu = ({
         </Paper>
       </Menu.Target>
       <Menu.Dropdown>
+        {onToggleDeveloperView && (
+          <Menu.Item
+            leftSection={<IconEye size={16} />}
+            onClick={onToggleDeveloperView}
+          >
+            {isViewingAsDeveloper
+              ? 'Return to admin view'
+              : 'View as developer'}
+          </Menu.Item>
+        )}
         {IS_LOCAL_MODE ? (
           <Menu.Label fz="xs">Local mode</Menu.Label>
-        ) : (
+        ) : showTeamSettings ? (
           <Menu.Item
             data-testid="team-settings-menu-item"
             href="/team"
@@ -157,7 +177,16 @@ export const AppNavUserMenu = ({
           >
             Team Settings
           </Menu.Item>
-        )}
+        ) : showPersonalApiSettings ? (
+          <Menu.Item
+            data-testid="personal-api-settings-menu-item"
+            href="/team?tab=api-agents"
+            component={Link}
+            leftSection={<IconApi size={16} />}
+          >
+            API &amp; Agents
+          </Menu.Item>
+        ) : null}
         <Menu.Item
           data-testid="user-preferences-menu-item"
           leftSection={<IconUserCog size={16} />}

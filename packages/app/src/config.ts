@@ -73,6 +73,14 @@ export const NOW = Date.now();
 // Features in development
 // When adding an env-configurable flag (one whose value varies by deployment), add it to the feature snapshot in hdxDebug.ts.
 export const IS_K8S_DASHBOARD_ENABLED = true;
+const autoHistogramMaxHours = Number(
+  env('NEXT_PUBLIC_HDX_AUTO_HISTOGRAM_MAX_HOURS')?.trim() || 6,
+);
+export const AUTO_HISTOGRAM_MAX_HOURS =
+  Number.isFinite(autoHistogramMaxHours) && autoHistogramMaxHours >= 0
+    ? autoHistogramMaxHours
+    : 6;
+
 // LLM dashboard cost estimation. Default off pending a price-management
 // story: the bundled catalog goes stale between releases and can't account
 // for provider discounts, so tokens are the primary metric for now.

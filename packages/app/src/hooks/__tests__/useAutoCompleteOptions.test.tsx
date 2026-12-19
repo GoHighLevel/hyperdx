@@ -1,9 +1,9 @@
 import React from 'react';
 import { enableMapSet } from 'immer';
-import { JSDataType } from '@hyperdx/common-utils/dist/clickhouse';
+import { ColumnMeta, JSDataType } from '@hyperdx/common-utils/dist/clickhouse';
 import { Field } from '@hyperdx/common-utils/dist/core/metadata';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { renderHook } from '@testing-library/react';
+import { renderHook, waitFor } from '@testing-library/react';
 
 import { LuceneLanguageFormatter } from '@/components/SearchInput/SearchInputV2';
 import {
@@ -11,7 +11,12 @@ import {
   tokenizeAtCursor,
   useAutoCompleteOptions,
 } from '@/hooks/useAutoCompleteOptions';
-import { useAllFields, useGetKeyValues } from '@/hooks/useMetadata';
+import {
+  useAllFields,
+  useColumns,
+  useGetKeyValues,
+  useMetadataWithSettings,
+} from '@/hooks/useMetadata';
 
 enableMapSet();
 
@@ -33,6 +38,7 @@ jest.mock('@/searchFilters', () => ({
   usePinnedFilters: jest.fn().mockReturnValue({
     isFieldPinned: () => false,
     isSharedFieldPinned: () => false,
+    getPinnedFields: () => [],
   }),
   escapeFilterStateKeys: (state: unknown) => state,
 }));
@@ -43,8 +49,8 @@ jest.mock('../useMetadata', () => {
     __esModule: true,
     ...actual,
     useMetadataWithSettings: jest.fn().mockReturnValue({
-      getKeyValuesWithMVs: jest.fn(),
-      getAllKeyValues: jest.fn(),
+      getKeyValuesWithMVs: jest.fn().mockResolvedValue([]),
+      getAllKeyValues: jest.fn().mockResolvedValue([]),
     }),
     useAllFields: jest.fn(),
     useMultipleAllFields: jest.fn(),
@@ -73,6 +79,12 @@ function makeWrapper() {
 }
 
 const luceneFormatter = new LuceneLanguageFormatter();
+
+it('escapes quotes and backslashes when inserting a Lucene value', () => {
+  expect(
+    luceneFormatter.formatKeyValPair('message', 'say "hello" at C:\\logs'),
+  ).toBe('message:"say \\"hello\\" at C:\\\\logs"');
+});
 
 const mockFields: Field[] = [
   {
@@ -103,6 +115,11 @@ describe('useAutoCompleteOptions', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    jest
+      .mocked(useColumns)
+      .mockReturnValue({ data: [] as ColumnMeta[] } as ReturnType<
+        typeof useColumns
+      >);
 
     (useAllFields as jest.Mock).mockReturnValue({
       data: mockFields,
@@ -116,6 +133,118 @@ describe('useAutoCompleteOptions', () => {
     });
 
     wrapper = makeWrapper();
+  });
+
+  it('suggests schema columns while nested field discovery is pending', () => {
+    jest.mocked(useColumns).mockReturnValue({
+      data: [
+        { name: 'http_status', type: 'UInt16' },
+        { name: 'deployment_name', type: 'LowCardinality(String)' },
+      ],
+    } as ReturnType<typeof useColumns>);
+    jest
+      .mocked(useAllFields)
+      .mockReturnValue({ data: undefined, isLoading: true } as ReturnType<
+        typeof useAllFields
+      >);
+    const { result } = renderHook(
+      () =>
+        useAutoCompleteOptions(luceneFormatter, 'http', {
+          tableConnection: mockTableConnection,
+        }),
+      { wrapper },
+    );
+    expect(result.current.options).toEqual(
+      expect.arrayContaining([
+        { value: 'http_status', label: 'http_status (number)' },
+        { value: 'deployment_name', label: 'deployment_name (string)' },
+      ]),
+    );
+  });
+
+  it('deduplicates schema fields and preserves discovered nested fields', () => {
+    jest.mocked(useColumns).mockReturnValue({
+      data: [{ name: 'ResourceAttributes', type: 'Map(String, String)' }],
+    } as ReturnType<typeof useColumns>);
+    const { result } = renderHook(
+      () =>
+        useAutoCompleteOptions(luceneFormatter, '', {
+          tableConnection: mockTableConnection,
+        }),
+      { wrapper },
+    );
+    expect(
+      result.current.options.filter(
+        option => option.value === 'ResourceAttributes',
+      ),
+    ).toHaveLength(1);
+    expect(
+      result.current.options.some(
+        option => option.value === 'ResourceAttributes.service.name',
+      ),
+    ).toBe(true);
+  });
+
+  it('replaces schema suggestions when the source table changes', () => {
+    jest.mocked(useColumns).mockImplementation(
+      ({ tableName }) =>
+        ({
+          data: [
+            {
+              name: tableName === 'logs_a' ? 'field_a' : 'field_b',
+              type: 'String',
+            },
+          ],
+        }) as ReturnType<typeof useColumns>,
+    );
+    jest
+      .mocked(useAllFields)
+      .mockReturnValue({ data: undefined, isLoading: true } as ReturnType<
+        typeof useAllFields
+      >);
+    const { result, rerender } = renderHook(
+      ({ tableName }) =>
+        useAutoCompleteOptions(luceneFormatter, '', {
+          tableConnection: { ...mockTableConnection, tableName },
+        }),
+      { wrapper, initialProps: { tableName: 'logs_a' } },
+    );
+    expect(result.current.options.map(option => option.value)).toEqual([
+      'field_a',
+    ]);
+    rerender({ tableName: 'logs_b' });
+    expect(result.current.options.map(option => option.value)).toEqual([
+      'field_b',
+    ]);
+  });
+
+  it('defers metadata and cached field-value lookups until enabled', async () => {
+    const { rerender } = renderHook(
+      ({ enabled }) =>
+        useAutoCompleteOptions(
+          luceneFormatter,
+          'ResourceAttributes.service.name:',
+          { tableConnection: mockTableConnection, enabled },
+        ),
+      { wrapper, initialProps: { enabled: false } },
+    );
+    expect(jest.mocked(useAllFields).mock.calls.at(-1)?.[1]?.enabled).toBe(
+      false,
+    );
+    expect(
+      jest.mocked(useMetadataWithSettings).mock.results.at(-1)?.value
+        .getAllKeyValues,
+    ).not.toHaveBeenCalled();
+    rerender({ enabled: true });
+    expect(jest.mocked(useAllFields).mock.calls.at(-1)?.[1]?.enabled).toBe(
+      true,
+    );
+    await waitFor(() =>
+      expect(
+        jest.mocked(useMetadataWithSettings).mock.results.at(-1)?.value
+          .getAllKeyValues,
+      ).toHaveBeenCalled(),
+    );
   });
 
   it('should return field options with correct lucene formatting', () => {
@@ -141,6 +270,25 @@ describe('useAutoCompleteOptions', () => {
         label: 'TraceAttributes.trace.id (string)',
       },
     ]);
+  });
+
+  it('fetches values only after a field colon, not for each value keystroke', async () => {
+    const metadata = useMetadataWithSettings();
+    const { rerender, result } = renderHook(
+      ({ query }) =>
+        useAutoCompleteOptions(luceneFormatter, query, {
+          tableConnection: mockTableConnection,
+        }),
+      { wrapper, initialProps: { query: 'ResourceAttributes.service.name' } },
+    );
+    expect(metadata.getAllKeyValues).not.toHaveBeenCalled();
+    rerender({ query: 'ResourceAttributes.service.name:' });
+    await waitFor(() =>
+      expect(metadata.getAllKeyValues).toHaveBeenCalledTimes(1),
+    );
+    await waitFor(() => expect(result.current.isLoadingValues).toBe(false));
+    rerender({ query: 'ResourceAttributes.service.name:front' });
+    expect(metadata.getAllKeyValues).toHaveBeenCalledTimes(1);
   });
 
   it('should return key value options with correct lucene formatting', () => {
@@ -194,13 +342,12 @@ describe('useAutoCompleteOptions', () => {
     (useGetKeyValues as jest.Mock).mockReturnValue({
       data: [
         {
-          key: 'ResourceAttributes',
-          value: [
-            {
-              'service.name': 'frontend',
-              'deployment.environment': 'production',
-            },
-          ],
+          key: "ResourceAttributes['service.name']",
+          value: ['frontend'],
+        },
+        {
+          key: "ResourceAttributes['deployment.environment']",
+          value: ['production'],
         },
       ],
       isFetching: false,
@@ -310,6 +457,36 @@ describe('useAutoCompleteOptions', () => {
 });
 
 describe('tokenizeAtCursor', () => {
+  it.each(['\n', '\r\n', '\t'])('recognizes %j between clauses', separator => {
+    const input = `Level:error${separator}ServiceName:api`;
+    const token = tokenizeAtCursor(input, input.length);
+    expect(token.token).toBe('ServiceName:api');
+    expect(input.slice(token.start, token.end)).toBe('ServiceName:api');
+    expect(
+      input.slice(0, token.start) +
+        'ServiceName:"worker"' +
+        input.slice(token.end),
+    ).toBe(`Level:error${separator}ServiceName:"worker"`);
+  });
+
+  it('completes inside grouped multiline clauses without removing parentheses', () => {
+    const input = '(Level:"error") AND\n(ServiceName:ap)';
+    const token = tokenizeAtCursor(input, input.length - 1);
+    expect(token.token).toBe('ServiceName:ap');
+    expect(
+      input.slice(0, token.start) +
+        'ServiceName:"api"' +
+        input.slice(token.end),
+    ).toBe('(Level:"error") AND\n(ServiceName:"api")');
+  });
+
+  it('preserves negation and escaped delimiters', () => {
+    const input = '-ServiceName:api\\(east\\)';
+    const token = tokenizeAtCursor(input, input.length);
+    expect(token.token).toBe('ServiceName:api\\(east\\)');
+    expect(token.start).toBe(1);
+  });
+
   // Each case is tokenized with the cursor at the end of the input, so
   // `expectedToken` is the token the user is currently typing into.
   const cases: {
@@ -395,8 +572,8 @@ describe('tokenizeAtCursor', () => {
       // extend — but there's no closing quote anywhere, so it's unclosed.
       name: 'handles an unclosed quote followed by whitespace then bare text',
       input: 'Service:"hello world',
-      expectedToken: 'world',
-      expectedTokens: ['Service:"hello', 'world'],
+      expectedToken: 'Service:"hello world',
+      expectedTokens: ['Service:"hello world'],
     },
     {
       name: 'handles multiple unclosed quotes across fields',

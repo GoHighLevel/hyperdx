@@ -1,6 +1,7 @@
 import lucene from '@hyperdx/lucene';
 import { chunk } from 'lodash';
 import SqlString from 'sqlstring';
+import { z } from 'zod';
 
 import {
   ColumnMeta,
@@ -28,6 +29,7 @@ import { UseTextIndex } from '@/types';
 
 /** Max number of tokens to pass to hasAllTokens(), which supports up to 64 tokens as of ClickHouse v25.12. */
 const HAS_ALL_TOKENS_CHUNK_SIZE = 50;
+const ipAddressSchema = z.string().ip();
 
 /**
  * Sequences the lucene grammar can't parse, placeholder-encoded before
@@ -99,7 +101,86 @@ export function decodeSpecialTokensToSource(query: string): string {
 }
 
 export function parse(query: string): lucene.AST {
-  return lucene.parse(encodeSpecialTokens(query));
+  const uncommentedQuery = query
+    .split('\n')
+    .filter(line => !line.trimStart().startsWith('//'))
+    .join('\n');
+  const ast = lucene.parse(encodeSpecialTokens(uncommentedQuery));
+  // Product shorthand: bare http_status>N selects N through its class end.
+  // Normalize parsed terms so quotes, escapes and explicit field scopes survive.
+  const expandStatus = (
+    node: lucene.AST | lucene.Node,
+    inFieldScope = false,
+  ): lucene.AST | lucene.Node => {
+    const scoped =
+      inFieldScope || Boolean(node.field && node.field !== IMPLICIT_FIELD);
+    if ('left' in node) {
+      node.left = expandStatus(node.left, scoped);
+      if ('right' in node && node.right)
+        node.right = expandStatus(node.right, scoped);
+    } else if (
+      !scoped &&
+      isNodeTerm(node) &&
+      !node.quoted &&
+      !node.regex &&
+      !node.prefix &&
+      !node.boost &&
+      !node.similarity &&
+      /^http_status>[1-5][0-9]{2}$/.test(node.term)
+    ) {
+      const code = Number(node.term.slice('http_status>'.length));
+      return {
+        field: 'http_status',
+        fieldLocation: node.termLocation,
+        term_min: String(code),
+        term_max: String(Math.floor(code / 100) * 100 + 99),
+        inclusive: 'both',
+      };
+    }
+    return node;
+  };
+  expandStatus(ast);
+  return ast;
+}
+
+/** Scheduling hints only: this never rewrites a predicate or changes its meaning. */
+export function getSearchQueryTraits(
+  query: string,
+  exactIdFields: readonly string[] = [],
+) {
+  let hasKeyword = false;
+  let hasExactId = false;
+  let conjunctionOnly = true;
+  const visit = (value: unknown, positive = true): void => {
+    if (value == null || typeof value !== 'object') return;
+    const node: Record<string, unknown> = Object.fromEntries(
+      Object.entries(value),
+    );
+    const isPositive = positive && node.start !== 'NOT';
+    if (node.operator != null && node.operator !== 'AND')
+      conjunctionOnly = false;
+    if (typeof node.field === 'string' && typeof node.term === 'string') {
+      if (node.field === IMPLICIT_FIELD && node.term !== '*') hasKeyword = true;
+      if (
+        isPositive &&
+        node.quoted === true &&
+        node.regex !== true &&
+        node.prefix !== '-' &&
+        node.term !== '' &&
+        exactIdFields.includes(node.field)
+      )
+        hasExactId = true;
+    }
+    visit(node.left, isPositive);
+    visit(node.right, isPositive);
+  };
+  try {
+    visit(parse(query));
+    return { hasKeyword, hasExactId: conjunctionOnly && hasExactId };
+  } catch {
+    // Incomplete editor input must retain the ordinary search path.
+    return { hasKeyword: false, hasExactId: false };
+  }
 }
 
 /** Escape the LIKE/ILIKE metacharacters `\`, `%` and `_` so a term matches literally */
@@ -126,6 +207,26 @@ function normalizeChExpression(expr: string): string {
 }
 
 export const IMPLICIT_FIELD = '<implicit>';
+
+/** Fields explicitly named by the query, including field-scoped groups. */
+export function getLuceneFields(query: string): string[] {
+  const fields = new Set<string>();
+  const visit = (node: lucene.AST | lucene.Node) => {
+    if (node.field && node.field !== IMPLICIT_FIELD) {
+      fields.add(node.field.startsWith('-') ? node.field.slice(1) : node.field);
+    }
+    if ('left' in node) {
+      visit(node.left);
+      if ('right' in node && node.right) visit(node.right);
+    }
+  };
+  try {
+    if (query.trim()) visit(parse(query));
+  } catch {
+    // Incomplete editor input must not break sidebar discovery.
+  }
+  return [...fields];
+}
 const RANGE_UNBOUNDED = '*';
 
 // Type guards for lucene AST types
@@ -181,6 +282,20 @@ const CLICK_HOUSE_JSON_NUMBER_TYPES = [
  *
  * eg. for field 'a.b.c', check for columns 'a', 'a.b', 'a.b.c' in order.
  **/
+export function splitLuceneField(field: string): string[] {
+  const parts = [''];
+  for (let i = 0; i < field.length; i++) {
+    if (field[i] === '\\' && i + 1 < field.length) {
+      parts[parts.length - 1] += field[++i];
+    } else if (field[i] === '.') {
+      parts.push('');
+    } else {
+      parts[parts.length - 1] += field[i];
+    }
+  }
+  return parts;
+}
+
 async function findPrefixMatch({
   field,
   metadata,
@@ -194,7 +309,7 @@ async function findPrefixMatch({
   tableName: string;
   connectionId: string;
 }): Promise<ColumnMeta | undefined> {
-  const fieldParts = field.split('.');
+  const fieldParts = splitLuceneField(field);
   let fieldPrefix = '';
 
   for (const part of fieldParts) {
@@ -613,6 +728,7 @@ export abstract class SQLSerializer implements Serializer {
       columnJSON,
       found,
       propertyType,
+      mapKey,
       mapKeyIndexExpression,
       isArray,
       arrayMapKeyExpression,
@@ -639,6 +755,17 @@ export abstract class SQLSerializer implements Serializer {
         `${isNegatedField ? 'NOT ' : ''}arrayExists(el -> notEmpty(toString(${fieldAccess})) = 1, ?)`,
         [SqlString.raw(column)],
       );
+    }
+
+    // Scalar zero/false values exist; notEmpty only accepts containers.
+    if (
+      !isArray &&
+      !mapKey &&
+      (propertyType === JSDataType.Number ||
+        propertyType === JSDataType.Bool ||
+        propertyType === JSDataType.Date)
+    ) {
+      return `${isNegatedField ? 'isNull' : 'isNotNull'}(${column})`;
     }
 
     if (propertyType === JSDataType.JSON && !isArray) {
@@ -791,8 +918,23 @@ export abstract class SQLSerializer implements Serializer {
     context: SerializerContext,
     inclusive: lucene.NodeRangedTerm['inclusive'] = 'both',
   ) {
-    const { column, found, mapKeyIndexExpression, isArray } =
-      await this.getColumnForField(field, context);
+    const {
+      column: rawColumn,
+      columnJSON,
+      propertyType,
+      found,
+      mapKeyIndexExpression,
+      isArray,
+    } = await this.getColumnForField(field, context);
+    const column =
+      propertyType === JSDataType.JSON && columnJSON
+        ? [start, end].every(
+            bound =>
+              bound === RANGE_UNBOUNDED || Number.isFinite(Number(bound)),
+          )
+          ? columnJSON.number
+          : columnJSON.string
+        : rawColumn;
     if (!found) {
       return this.NOT_FOUND_QUERY;
     }
@@ -1414,6 +1556,8 @@ export class CustomSchemaSQLSerializerV2 extends SQLSerializer {
         databaseName,
         tableName,
         connectionId,
+        includeViewTextIndices:
+          this.useTextIndexForImplicitColumn !== UseTextIndex.Disabled,
       })
       .catch(error => {
         console.error('Error fetching skip indices:', error);
@@ -1543,11 +1687,14 @@ export class CustomSchemaSQLSerializerV2 extends SQLSerializer {
         //   - disabled: skip the text-index branch entirely
         let useHasAllTokens = false;
         let textIndexHasLower = false;
+        let textIndexFromView = false;
         if (this.useTextIndexForImplicitColumn === UseTextIndex.Enabled) {
           useHasAllTokens = true;
           const textIndexResult = await this.findTextIndex(column);
           if (textIndexResult) {
             textIndexHasLower = textIndexResult.indexHasLower;
+            textIndexFromView =
+              textIndexResult.index.inheritedFromView === true;
           }
         } else if (this.useTextIndexForImplicitColumn === UseTextIndex.Auto) {
           // Note: We check that enable_full_text_index = 1, otherwise hasAllTokens() errors
@@ -1564,6 +1711,8 @@ export class CustomSchemaSQLSerializerV2 extends SQLSerializer {
             if (tokenizer?.type === 'splitByNonAlpha') {
               useHasAllTokens = true;
               textIndexHasLower = textIndexResult.indexHasLower;
+              textIndexFromView =
+                textIndexResult.index.inheritedFromView === true;
             }
           }
         }
@@ -1580,19 +1729,30 @@ export class CustomSchemaSQLSerializerV2 extends SQLSerializer {
 
           // Batch tokens to avoid exceeding hasAllTokens limit (64)
           const tokenBatches = chunk(tokens, HAS_ALL_TOKENS_CHUNK_SIZE);
-          const hasAllTokensExpressions = tokenBatches.map(batch =>
-            textIndexHasLower
+          // View token searches intentionally let the proven tokenizer handle
+          // punctuation such as /snapshots, avoiding a raw-text LIKE scan.
+          // Keep phrase verification, wildcards and oversized token batches on
+          // their existing paths.
+          const tokenOnlyTerm =
+            textIndexFromView &&
+            !/\s/.test(term) &&
+            tokenBatches.length === 1 &&
+            // IP octets or IPv6 groups appearing separately are not an address match.
+            !ipAddressSchema.safeParse(term).success;
+          const hasAllTokensExpressions = tokenBatches.map(batch => {
+            const needle = tokenOnlyTerm ? term : batch.join(' ');
+            return textIndexHasLower
               ? SqlString.format(`hasAllTokens(?, lower(?))`, [
                   SqlString.raw(hasAllTokensColumn),
-                  batch.join(' '),
+                  needle,
                 ])
               : SqlString.format(`hasAllTokens(?, ?)`, [
                   SqlString.raw(hasAllTokensColumn),
-                  batch.join(' '),
-                ]),
-          );
+                  needle,
+                ]);
+          });
 
-          if (hasSeparators || tokenBatches.length > 1) {
+          if ((hasSeparators && !tokenOnlyTerm) || tokenBatches.length > 1) {
             // Multi-token, or term containing token separators: hasAllTokens(..., 'foo bar') AND lower(...) LIKE '%foo bar%'
             return `(${isNegatedField ? 'NOT (' : ''}${[
               ...hasAllTokensExpressions,
@@ -1681,10 +1841,11 @@ export class CustomSchemaSQLSerializerV2 extends SQLSerializer {
   private async buildColumnExpressionFromField(
     field: string,
   ): Promise<CustomSchemaSQLColumnExpression> {
+    const fieldParts = splitLuceneField(field);
     const exactMatch = await this.metadata.getColumn({
       databaseName: this.databaseName,
       tableName: this.tableName,
-      column: field,
+      column: fieldParts.join('.'),
       connectionId: this.connectionId,
     });
 
@@ -1740,8 +1901,13 @@ export class CustomSchemaSQLSerializerV2 extends SQLSerializer {
     });
 
     if (prefixMatch) {
-      const prefixParts = prefixMatch.name.split('.');
-      const fieldPostfix = field.split('.').slice(prefixParts.length).join('.');
+      const prefixLength =
+        fieldParts.findIndex(
+          (_, index) =>
+            fieldParts.slice(0, index + 1).join('.') === prefixMatch.name,
+        ) + 1;
+      const nestedPaths = fieldParts.slice(prefixLength);
+      const fieldPostfix = nestedPaths.join('.');
 
       if (prefixMatch.type.startsWith('Map')) {
         const valueType = prefixMatch.type.match(/,\s+(\w+)\)$/)?.[1];
@@ -1786,17 +1952,19 @@ export class CustomSchemaSQLSerializerV2 extends SQLSerializer {
           columnType: 'JSON',
         };
       } else if (prefixMatch.type === 'String') {
-        // TODO: Support non-strings
-        const nestedPaths = fieldPostfix.split('.');
+        const args = SqlString.format(
+          `??, ${nestedPaths.map(() => '?').join(',')}`,
+          [prefixMatch.name, ...nestedPaths],
+        );
+        const stringExpression = `if(JSONType(${args}) = 'String', JSONExtractString(${args}), JSONExtractRaw(${args}))`;
         return {
           found: true,
-          columnExpression: SqlString.format(
-            `JSONExtractString(??, ${Array(nestedPaths.length)
-              .fill('?')
-              .join(',')})`,
-            [prefixMatch.name, ...nestedPaths],
-          ),
-          columnType: 'String',
+          columnExpression: stringExpression,
+          columnExpressionJSON: {
+            string: stringExpression,
+            number: `if(JSONType(${args}) IN ('Int64', 'UInt64', 'Float64'), JSONExtractFloat(${args}), NULL)`,
+          },
+          columnType: 'JSON',
         };
       } else if (prefixMatch.type.startsWith('Array')) {
         return {
@@ -1814,7 +1982,7 @@ export class CustomSchemaSQLSerializerV2 extends SQLSerializer {
     // TODO: Verify aliases
     return {
       found: true,
-      columnExpression: field,
+      columnExpression: fieldParts.join('.'),
       columnType: 'Unknown',
     };
     // throw new Error(`Column not found: ${field}`);

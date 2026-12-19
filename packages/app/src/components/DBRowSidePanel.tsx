@@ -78,13 +78,19 @@ import {
   INITIAL_DRAWER_WIDTH_PERCENT,
 } from './DrawerUtils';
 import LogLevel from './LogLevel';
+import { ShareLogButton } from './LogShare';
 import SidePanelBreadcrumbs, { BreadcrumbItem } from './SidePanelBreadcrumbs';
-import { SpanLinkData } from './SpanLinksSubpanel';
+import {
+  getValidSpanLinks,
+  SpanLinkData,
+  SpanLinksSubpanel,
+} from './SpanLinksSubpanel';
 import { ViewTraceCalloutButton } from './ViewTraceCalloutButton';
 
 import styles from '@/../styles/LogSidePanel.module.scss';
 
 export type RowSidePanelContextProps = {
+  onAddSummaryField?: (field: string) => void;
   onPropertyAddClick?: (
     keyPath: string,
     value: string,
@@ -136,6 +142,7 @@ export function deriveRowSidePanelContextForSource(
       : undefined,
     displayedColumns: sameSource ? parentContext.displayedColumns : undefined,
     toggleColumn: sameSource ? parentContext.toggleColumn : undefined,
+    onAddSummaryField: sameSource ? parentContext.onAddSummaryField : undefined,
   };
 }
 
@@ -149,6 +156,7 @@ function SidePanelHeaderActions({
   onToggleFullWidth?: () => void;
 }) {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const { source, dbSqlRowTableConfig } = use(RowSidePanelContext);
 
   return (
     <>
@@ -170,26 +178,34 @@ function SidePanelHeaderActions({
             <IconKeyboard size={16} />
           </ActionIcon>
         </Tooltip>
-        <CopyButton
-          value={typeof window !== 'undefined' ? window.location.href : ''}
-        >
-          {({ copied, copy }) => (
-            <Tooltip
-              label={copied ? 'Copied!' : 'Share link'}
-              position="bottom"
-            >
-              <ActionIcon
-                variant="subtle"
-                color="gray"
-                size="sm"
-                onClick={copy}
-                aria-label="Share"
+        {source?.kind === SourceKind.Log && dbSqlRowTableConfig ? (
+          <ShareLogButton
+            sourceId={source.id}
+            dateRange={dbSqlRowTableConfig.dateRange}
+            config={dbSqlRowTableConfig}
+          />
+        ) : (
+          <CopyButton
+            value={typeof window !== 'undefined' ? window.location.href : ''}
+          >
+            {({ copied, copy }) => (
+              <Tooltip
+                label={copied ? 'Copied!' : 'Share link'}
+                position="bottom"
               >
-                <IconShare size={16} />
-              </ActionIcon>
-            </Tooltip>
-          )}
-        </CopyButton>
+                <ActionIcon
+                  variant="subtle"
+                  color="gray"
+                  size="sm"
+                  onClick={copy}
+                  aria-label="Share"
+                >
+                  <IconShare size={16} />
+                </ActionIcon>
+              </Tooltip>
+            )}
+          </CopyButton>
+        )}
         <Tooltip label="Close" position="bottom">
           <ActionIcon
             variant="subtle"
@@ -345,7 +361,8 @@ export const DBRowSidePanelInner = ({
     : parentContext.dbSqlRowTableConfig;
 
   const hasOverviewPanel = useMemo(() => {
-    if (isLogSource(source) || isTraceSource(source)) {
+    if (isLogSource(source)) return false;
+    if (isTraceSource(source)) {
       if (
         source.resourceAttributesExpression ||
         source.eventAttributesExpression
@@ -395,7 +412,11 @@ export const DBRowSidePanelInner = ({
       // Cross-source push (e.g. "View Trace") → jump to the destination
       // source's default tab.
       const destinationTab =
-        frame.sourceKind === SourceKind.Trace ? Tab.Trace : Tab.Overview;
+        frame.sourceKind === SourceKind.Trace
+          ? Tab.Trace
+          : frame.sourceKind === SourceKind.Log
+            ? Tab.Parsed
+            : Tab.Overview;
       pushSource(frame, destinationTab);
     },
     [pushSource],
@@ -425,12 +446,15 @@ export const DBRowSidePanelInner = ({
   const normalizedRow = rowData?.data?.[0];
   const timestampValue = normalizedRow?.['__hdx_timestamp'];
 
-  let timestampDate: Date;
-  if (typeof timestampValue === 'number') {
-    timestampDate = new Date(timestampValue * 1000);
-  } else {
-    timestampDate = new Date(timestampValue);
-  }
+  const timestampDate = useMemo(
+    () =>
+      new Date(
+        typeof timestampValue === 'number'
+          ? timestampValue * 1000
+          : timestampValue,
+      ),
+    [timestampValue],
+  );
 
   const mainContentColumn = getEventBody(source);
   const mainContent = isString(normalizedRow?.['__hdx_body'])
@@ -541,7 +565,7 @@ export const DBRowSidePanelInner = ({
       ? source.logSourceId
       : undefined;
 
-  const traceSourceId = isTraceSource(source)
+  const configuredTraceSourceId = isTraceSource(source)
     ? source.id
     : isLogSource(source)
       ? source.traceSourceId
@@ -549,21 +573,17 @@ export const DBRowSidePanelInner = ({
         ? source.traceSourceId
         : undefined;
 
-  const enableServiceMap = traceId && traceSourceId;
-
-  const { data: traceSourceData } = useSource({ id: traceSourceId });
+  const { data: traceSourceData } = useSource({
+    id: configuredTraceSourceId,
+    kinds: [SourceKind.Trace],
+    traceForLogSourceId: isLogSource(source) ? source.id : undefined,
+  });
+  const traceSourceId = traceSourceData?.id ?? configuredTraceSourceId;
+  const enableServiceMap = traceId;
 
   const spanId = normalizedRow?.['__hdx_span_id'];
-  const traceIdExpression =
-    traceSourceData?.kind === SourceKind.Log ||
-    traceSourceData?.kind === SourceKind.Trace
-      ? traceSourceData.traceIdExpression
-      : undefined;
-  const spanIdExpression =
-    traceSourceData?.kind === SourceKind.Log ||
-    traceSourceData?.kind === SourceKind.Trace
-      ? traceSourceData.spanIdExpression
-      : undefined;
+  const traceIdExpression = traceSourceData?.traceIdExpression;
+  const spanIdExpression = traceSourceData?.spanIdExpression;
 
   // The current row's own timestamp, read from the source's
   // `timestampValueExpression` rather than the displayed expression (which
@@ -595,6 +615,12 @@ export const DBRowSidePanelInner = ({
     }
     return clauses.length > 0 ? clauses.join(' AND ') : undefined;
   }, [traceIdExpression, traceId, spanIdExpression, spanId]);
+
+  // A log's span may be unsampled or missing while other spans in its trace exist.
+  const logTraceRowId =
+    traceIdExpression && traceId
+      ? SqlString.format('?=?', [SqlString.raw(traceIdExpression), traceId])
+      : undefined;
 
   const handleSessionEventNavigate = useCallback(
     (rowId: string, aliasWith: WithClause[]) => {
@@ -863,7 +889,7 @@ export const DBRowSidePanelInner = ({
     );
   }
 
-  const showLogTraceActions = !sourceIsTrace && traceId && traceSourceId;
+  const showLogTraceActions = !sourceIsTrace && traceId;
 
   return (
     <RowSidePanelContext value={rowSidePanelContextValue}>
@@ -966,19 +992,21 @@ export const DBRowSidePanelInner = ({
           )}
           {showLogTraceActions && (
             <ViewTraceCalloutButton
-              disabled={!traceSourceData || !traceSpanRowId}
+              disabled={false}
               autoOpened={viewTraceCalloutAutoOpened}
               onAutoOpen={handleViewTraceCalloutAutoOpen}
               onView={() => {
-                if (traceSourceData && traceSpanRowId) {
+                if (traceSourceData && logTraceRowId) {
                   handleSourceStackPush({
                     sourceId: traceSourceData.id,
-                    rowId: traceSpanRowId,
+                    rowId: logTraceRowId,
                     label: mainContent || 'Log',
                     sourceKind: traceSourceData.kind as SourceKind,
                     aliasWith: [],
                     focusTimestamp: rowFocusTimestamp,
                   });
+                } else {
+                  setTab(Tab.ServiceMap);
                 }
               }}
             />
@@ -1113,6 +1141,7 @@ export const DBRowSidePanelInner = ({
               traceId={traceId}
               traceTableSourceId={traceSourceId}
               dateRange={oneHourRange}
+              focusDate={focusDate}
             />
           </Flex>
         </ErrorBoundary>
@@ -1135,6 +1164,19 @@ export const DBRowSidePanelInner = ({
             aliasWith={activeAliasWith}
             dateRange={activeDateRange}
           />
+          {isLogSource(source) &&
+            getValidSpanLinks(rowData?.data?.[0]?.__hdx_span_links).length >
+              0 && (
+              <Box p="sm">
+                <Text size="sm" fw={500} mb="xs">
+                  Linked spans
+                </Text>
+                <SpanLinksSubpanel
+                  spanLinks={rowData?.data?.[0]?.__hdx_span_links}
+                  onOpenTrace={handleOpenLinkedTrace}
+                />
+              </Box>
+            )}
         </ErrorBoundary>
       )}
       {displayedTab === Tab.Context && (

@@ -23,10 +23,11 @@ import {
 } from '@mantine/core';
 import { DateInput, DateInputProps } from '@mantine/dates';
 import { useDisclosure } from '@mantine/hooks';
-import { IconBolt, IconCalendarFilled } from '@tabler/icons-react';
+import { IconBolt, IconCalendarFilled, IconSearch } from '@tabler/icons-react';
 
 import { useUserPreferences } from '@/useUserPreferences';
 
+import TimeRangePreview from './TimeRangePreview';
 import { TimePickerMode } from './types';
 import { useTimePickerForm } from './useTimePickerForm';
 import {
@@ -35,6 +36,7 @@ import {
   DURATIONS,
   LIVE_TAIL_DURATION_MS,
   LIVE_TAIL_TIME_QUERY,
+  MONITORING_RELATIVE_TIME_OPTIONS,
   parseTimeRangeInput,
   RELATIVE_TIME_OPTIONS,
 } from './utils';
@@ -106,6 +108,7 @@ const TimePickerComponent = ({
   showLive = false,
   isLiveMode = false,
   defaultRelativeTimeMode = false,
+  monitoring = false,
   width = 350,
   size = 'sm',
 }: {
@@ -117,14 +120,21 @@ const TimePickerComponent = ({
   showLive?: boolean;
   isLiveMode?: boolean;
   defaultRelativeTimeMode?: boolean;
+  /** Offer longer presets only when the selected view queries metrics. */
+  monitoring?: boolean;
   width?: number | string;
   size?: 'xs' | 'sm';
 }) => {
   const {
-    userPreferences: { timeFormat },
+    userPreferences: { timeFormat, isUTC },
   } = useUserPreferences();
 
   const [opened, { close, toggle }] = useDisclosure(false);
+  const [presetSearch, setPresetSearch] = useState('');
+  const presetSearchRef = React.useRef<HTMLInputElement>(null);
+  React.useEffect(() => {
+    if (!opened) setPresetSearch('');
+  }, [opened]);
 
   useHotkeys('d', () => toggle(), { preventDefault: true }, [toggle]);
 
@@ -137,8 +147,17 @@ const TimePickerComponent = ({
         ? [[LIVE_TAIL_TIME_QUERY, LIVE_TAIL_DURATION_MS], 'divider' as const]
         : []) satisfies typeof RELATIVE_TIME_OPTIONS),
       ...RELATIVE_TIME_OPTIONS,
+      ...(monitoring ? MONITORING_RELATIVE_TIME_OPTIONS : []),
     ];
-  }, [showLive]);
+  }, [showLive, monitoring]);
+
+  const filteredTimeOptions = presetSearch.trim()
+    ? relativeTimeOptions.filter(
+        item =>
+          item !== 'divider' &&
+          item[0].toLowerCase().includes(presetSearch.trim().toLowerCase()),
+      )
+    : relativeTimeOptions;
 
   const [mode, setMode] = useAtom(modeAtom);
   const form = useTimePickerForm({ mode });
@@ -268,12 +287,13 @@ const TimePickerComponent = ({
       position="bottom-start"
       closeOnEscape
       opened={opened}
-      onClose={close}
+      onDismiss={close}
       zIndex={getDefaultZIndex('popover') + 2}
     >
       <Popover.Target>
         <TextInput
           data-testid="time-picker-input"
+          aria-label="Time range"
           leftSection={
             isLiveMode ? (
               <IconBolt size={16} className="text-brand" />
@@ -365,9 +385,45 @@ const TimePickerComponent = ({
         </Group>
         <Group gap={1} align="stretch">
           <Card w={180} p={0}>
+            <TextInput
+              aria-label="Search time presets"
+              ref={presetSearchRef}
+              placeholder="Search presets"
+              size="xs"
+              m="xs"
+              value={presetSearch}
+              onChange={event => setPresetSearch(event.currentTarget.value)}
+              onKeyDown={event => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  event.stopPropagation();
+                }
+              }}
+              leftSection={<IconSearch size={14} />}
+              rightSection={
+                presetSearch && (
+                  <CloseButton
+                    size="xs"
+                    aria-label="Clear preset search"
+                    onKeyDown={event => {
+                      if (event.key === 'Enter') event.stopPropagation();
+                    }}
+                    onClick={() => {
+                      setPresetSearch('');
+                      presetSearchRef.current?.focus();
+                    }}
+                  />
+                )
+              }
+            />
             <ScrollArea h={300} scrollbarSize={5}>
               <Stack gap={0} p="xs">
-                {relativeTimeOptions.map((item, index) =>
+                {filteredTimeOptions.length === 0 && (
+                  <Text size="xs" c="dimmed" px="xs">
+                    No matching presets
+                  </Text>
+                )}
+                {filteredTimeOptions.map((item, index) =>
                   item === 'divider' ? (
                     <Divider key={index} my={4} />
                   ) : (
@@ -512,6 +568,9 @@ const TimePickerComponent = ({
             </Group>
           </Card>
         </Group>
+        {opened && (
+          <TimeRangePreview inputValue={value} isUTC={isUTC ?? false} />
+        )}
       </Popover.Dropdown>
     </Popover>
   );

@@ -8,6 +8,7 @@ import { validateRequest } from 'zod-express-middleware';
 import { CODE_VERSION } from '@/config';
 import { getConnectionById } from '@/controllers/connection';
 import { getNonNullUserWithTeam } from '@/middleware/auth';
+import { getUserRole, requireAdmin } from '@/middleware/permissions';
 import { validateRequestHeaders } from '@/middleware/validation';
 import { recordOperationOutcome } from '@/utils/instrumentation';
 import logger from '@/utils/logger';
@@ -84,6 +85,7 @@ const CUSTOM_SETTING_KEY_USER_SUFFIX = 'user';
 
 router.post(
   '/test',
+  requireAdmin,
   validateRequest({
     body: z.object({
       host: z.string().url(),
@@ -212,13 +214,27 @@ const proxyMiddleware: RequestHandler =
     pathFilter: (path, _req) => {
       return _req.method === 'GET' || _req.method === 'POST';
     },
-    pathRewrite: function (path, req) {
+    pathRewrite: async function (path, req) {
       const sanitizedPath = validateAndSanitizePath(
         path.replace(/^\/clickhouse-proxy/, ''),
       );
 
       const parsedUrl = new URL(sanitizedPath, 'http://localhost');
       const { searchParams, pathname } = parsedUrl;
+      // This setting only acts on reads. Apply it to POST bodies, including
+      // multipart queries whose SQL is unavailable at path-rewrite time.
+      searchParams.set('cancel_http_readonly_queries_on_client_close', '1');
+
+      const sql =
+        searchParams.get('query') ??
+        (typeof req.body === 'string' ? req.body : '');
+      const isRead = /^\s*(SELECT|WITH|EXPLAIN|SHOW|DESC|DESCRIBE)\b/i.test(
+        sql,
+      );
+      // The browser sends readonly=2 itself when the SQL is in multipart form.
+      if (isRead || (await getUserRole(req.user)) !== 'admin') {
+        searchParams.set('readonly', '2');
+      }
 
       // Append user email as custom ClickHouse setting for query log annotation if the prefix was set
       const hyperdxSettingPrefix = req._hdx_connection?.hyperdxSettingPrefix;
@@ -242,6 +258,15 @@ const proxyMiddleware: RequestHandler =
     },
     on: {
       proxyReq: (proxyReq, _req, res) => {
+        // Request 'close' also fires when a normal POST body has been read.
+        // Watch the response instead so disconnects during streaming stop upstream.
+        if (res.destroyed) {
+          proxyReq.destroy();
+          return;
+        }
+        res.once('close', () => {
+          if (!res.writableFinished) proxyReq.destroy();
+        });
         // set user-agent to the hyperdx version identifier
         proxyReq.setHeader('user-agent', `hyperdx ${CODE_VERSION}`);
 
@@ -308,6 +333,7 @@ const proxyMiddleware: RequestHandler =
         }
       },
       error: (err, _req, _res) => {
+        if (_res.destroyed || (_res as Response).writableEnded) return;
         const startedAt = (_res as Response).locals?.hdxProxyStartedAt;
         recordOperationOutcome({
           operation: QUERY_PROXY_OPERATION,
