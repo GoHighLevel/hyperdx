@@ -7,11 +7,14 @@ jest.mock('@/utils/trimToolResponse', () => ({
 }));
 
 import { ClickHouseError } from '@clickhouse/client-common';
+import { getMetadata } from '@hyperdx/common-utils/dist/core/metadata';
 import {
   MacroExpansionError,
   UnknownVariableError,
 } from '@hyperdx/common-utils/dist/macroErrors';
+import { DisplayType } from '@hyperdx/common-utils/dist/types';
 
+import { ClickhouseClient } from '@/clickhouse';
 import {
   annotateIncreaseTopNHint,
   assertSourceKindMatchesSelect,
@@ -31,6 +34,84 @@ import {
 } from '@/mcp/tools/query/schemas';
 import { resolveOrderBy } from '@/mcp/tools/query/table';
 import { getErrorCategory } from '@/mcp/utils/errors';
+import {
+  getSearchTimeoutSeconds,
+  runSearchQuery,
+} from '@/routers/external-api/v2/utils/search';
+
+describe('search execution boundaries', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  it('retains smaller source budgets and caps unlimited searches', () => {
+    expect(
+      getSearchTimeoutSeconds([{ setting: 'max_execution_time', value: '5' }]),
+    ).toBe(5);
+    expect(
+      getSearchTimeoutSeconds([{ setting: 'max_execution_time', value: '0' }]),
+    ).toBe(300);
+    expect(
+      getSearchTimeoutSeconds([
+        { setting: 'max_execution_time', value: '900' },
+      ]),
+    ).toBe(300);
+  });
+
+  it('rejects at the deadline even when metadata never resolves', async () => {
+    jest.useFakeTimers();
+    const client = new ClickhouseClient({
+      host: 'http://127.0.0.1:1',
+      isolateMetadataRequests: true,
+    });
+    const close = jest.spyOn(client, 'close').mockResolvedValue();
+    jest
+      .spyOn(client, 'queryChartConfig')
+      .mockImplementation(() => new Promise(() => {}));
+    const request = runSearchQuery(client, {
+      config: {
+        displayType: DisplayType.Search,
+        connection: 'fixture',
+        from: { databaseName: 'fixture', tableName: 'logs' },
+        select: 'timestamp',
+        timestampValueExpression: 'timestamp',
+      },
+      metadata: getMetadata(client),
+      querySettings: [{ setting: 'max_execution_time', value: '1' }],
+    });
+    const rejection = expect(request).rejects.toThrow('1s execution budget');
+    await jest.advanceTimersByTimeAsync(3000);
+    await rejection;
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['timeout_overflow_mode', 'sort_overflow_mode'])(
+    'rejects partial-result %s before issuing a query',
+    async setting => {
+      const client = new ClickhouseClient({
+        host: 'http://127.0.0.1:1',
+        isolateMetadataRequests: true,
+      });
+      jest.spyOn(client, 'close').mockResolvedValue();
+      const query = jest.spyOn(client, 'queryChartConfig');
+      await expect(
+        runSearchQuery(client, {
+          config: {
+            displayType: DisplayType.Search,
+            connection: 'fixture',
+            from: { databaseName: 'fixture', tableName: 'logs' },
+            select: 'timestamp',
+            timestampValueExpression: 'timestamp',
+          },
+          metadata: getMetadata(client),
+          querySettings: [{ setting, value: 'break' }],
+        }),
+      ).rejects.toThrow('incomplete scan');
+      expect(query).not.toHaveBeenCalled();
+    },
+  );
+});
 
 describe('parseTimeRange', () => {
   it('should return default range (last 15 minutes) when no arguments provided', () => {

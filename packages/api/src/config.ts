@@ -71,6 +71,15 @@ export const IS_LOCAL_APP_MODE =
 export const DEFAULT_CONNECTIONS = env.DEFAULT_CONNECTIONS;
 export const DEFAULT_SOURCES = env.DEFAULT_SOURCES;
 
+// Search has a separate budget from short MCP metadata/aggregation tools.
+const searchTimeoutSeconds = Number(env.HYPERDX_SEARCH_TIMEOUT_SECONDS ?? 300);
+export const SEARCH_TIMEOUT_SECONDS =
+  Number.isInteger(searchTimeoutSeconds) &&
+  searchTimeoutSeconds >= 1 &&
+  searchTimeoutSeconds <= 900
+    ? searchTimeoutSeconds
+    : 300;
+
 export const IS_PROMQL_ENABLED = env.ENABLE_PROMQL === 'true';
 
 // FOR CI ONLY

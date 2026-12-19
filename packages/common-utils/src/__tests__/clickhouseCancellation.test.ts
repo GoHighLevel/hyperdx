@@ -37,6 +37,31 @@ for (const [name, create] of [
   ['browser', () => new TestBrowserClient()],
 ] as const) {
   describe(`${name} query cancellation`, () => {
+    it('does not reopen a closed client after metadata discovery finishes', async () => {
+      const client = create();
+      const dispatch = jest.fn();
+      Object.assign(client.nativeClient(), { query: dispatch });
+      let finish!: () => void;
+      const pending = new Promise<void>(resolve => {
+        finish = resolve;
+      });
+      client.settings.mockImplementation(async () => {
+        await pending;
+        return {};
+      });
+      const result = client.query({ query: 'SELECT 1' });
+      const rejected = expect(result).rejects.toThrow(
+        'ClickHouse client is closed',
+      );
+      await client.close();
+      finish();
+      await rejected;
+      await expect(
+        client.query({ query: 'SELECT 2', shouldSkipApplySettings: true }),
+      ).rejects.toThrow('ClickHouse client is closed');
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+
     it('does not dispatch a query cancelled during settings discovery', async () => {
       const client = create();
       const dispatch = jest.fn(async () => {
