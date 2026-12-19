@@ -7,10 +7,10 @@
     "users": "Engineers investigating telemetry through the existing log search and row-detail interfaces.",
     "scope": "Repair oversized diagnostic rendering and verify the existing large-map row lookup PR; inspect related list and stale-result behavior. Draft pull requests only.",
     "constraints": "Preserve tenant scoping, full diagnostic-copy access, current UI controls, and unrelated work. No merges, deployments, production configuration changes or request-limit increases.",
-    "success": "Large synthetic SQL and HTML error payloads render with bounded work, normal previews remain unchanged, full content remains available, and focused regressions pass. Existing PR row fingerprints must preserve correct selection. Live fixes remain unverified until separately authorized deployment."
+    "success": "Large synthetic SQL and HTML error payloads render with bounded work, normal previews remain unchanged, and full content remains available. Prefer direct app verification and existing checks; justify any new automated tests with a concrete uncovered risk. Live fixes remain unverified until separately authorized deployment."
   },
   "requirements_basis": "User request on 18 December 2026 to fix observed browser lag, nginx 413 and ClickHouse maximum-query-size failures and raise PRs only; existing project AGENTS.md and architecture guide.",
-  "current_state": "Existing Next.js frontend and ClickHouse backend. Browser CPU pressure and oversized lookup errors observed in production. PR #34 proposes compact string-map predicates and was independently checked. Bounded SQL/error previews are implemented and locally verified with synthetic data; full app typecheck is not passing in the reused dependency environment. Neither change was merged or deployed by this task.",
+  "current_state": "PR #34 is merged into stg and incorporated into this branch. Bounded SQL/error previews remain in draft PR #35 with local Firefox component verification. On 19 December the owner requested removal of the new component tests and a rule against unnecessary tests; no existing tests or CI gates were changed relative to stg. Full authenticated-app and deployed verification remain outstanding; this task has not merged PR #35 or deployed it.",
   "documents": [
     "AGENTS.md",
     "agent_docs/architecture.md",
@@ -19,7 +19,7 @@
   "sources": [
     {
       "path": "AGENTS.md",
-      "sha256": "3dab8e3d693bba5eabfefd40f7c4a1f23d31c3b2d5f6559cacc3b18040f619d9"
+      "sha256": "eaea6351ab3197d647120cf3fce851bdeccc8c90d6937dde15db4901b5db643e"
     },
     {
       "path": "agent_docs/architecture.md",
@@ -27,7 +27,7 @@
     },
     {
       "path": "agent_docs/ui-interaction-memory.md",
-      "sha256": "4339b3b7a6f1d4c25055bfa1b84c9751b594bbe37b370c98de5aaaf2f702f825"
+      "sha256": "92af4c5f32874c34b3f7eb2cfe082b4a16a3b1b694c57bdbc87109bfa0adb7eb"
     }
   ],
   "blocking_questions": []

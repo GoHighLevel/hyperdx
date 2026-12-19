@@ -464,10 +464,10 @@ mounting the editor; ordinary SQL retains the existing editor. Row and chart
 errors reuse the same component. Existing Mantine controls and theme tokens
 remain the owners of appearance. No gateway or ClickHouse limits are increased.
 
-Evidence for this draft change:
+Historical evidence from 2026-12-18, before the test removal noted below:
 
 - Regression first failed against the original SQL preview; all 88 tests across
-  seven preview, pagination and live-query suites now pass. These include full
+  seven preview, pagination and live-query suites passed. These included full
   UTF-8 download content, HTML treated as text, clipping boundaries and
   clipboard result reporting. Existing stale-response guards passed; no unproven
   query identity change was made.
@@ -499,6 +499,25 @@ After an authorized release, repeat the original failing row expansion and
 monitor query request size, HTTP 413/query-size errors and browser main-thread
 responsiveness. Rollback is a revert of the preview change; it has no schema,
 data, infrastructure or retention changes. This work is PR-only, not deployed.
+
+### PR #35 update — 2026-12-19
+
+Synced the branch with `stg`, including merged PR #34 (`e2a56dde`). At the
+owner's request, removed the four new component test files and the one case
+added to the existing row-error suite. Existing tests and CI configuration are
+unchanged relative to `stg`. The earlier test counts are historical evidence,
+not a claim that the removed suites remain in this PR.
+
+Added the repository's testing rule to `AGENTS.md`: use direct app verification
+and existing checks for small UI changes; justify any new automated test with
+a concrete uncovered failure or material risk. Do not add a test per source
+file, duplicate implementation details or build unnecessary mock-heavy suites.
+
+Rebuilt and exercised the real preview components in the local Firefox fixture:
+normal SQL loaded; large SQL stayed bounded and the responsiveness button
+worked; the 4.8 MB download completed; multiline and literal HTML previews
+remained bounded; keyboard focus reached the error region. This is component
+fixture verification, not authenticated full-app or deployed verification.
 
 ## Installed workflow
 
