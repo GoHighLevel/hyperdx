@@ -119,7 +119,7 @@ import {
   getToolbarSearchTerm,
   sameToolbarSearchTerm,
 } from '@/components/toolbarSearchTerm';
-import { IS_LOCAL_MODE } from '@/config';
+import { AUTO_HISTOGRAM_MAX_HOURS, IS_LOCAL_MODE } from '@/config';
 import {
   type Dashboard,
   useDeleteDashboard,
@@ -1893,11 +1893,35 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
     };
   }, [chartConfig, searchedTimeRange]);
 
+  const searchScope = JSON.stringify(dbSqlRowTableConfig);
   const { ready: backgroundReady, markReady: onInitialResultsReady } =
     useInitialResultsGate(
-      JSON.stringify(dbSqlRowTableConfig),
+      searchScope,
       searchedSource?.kind === SourceKind.Log && analysisMode === 'results',
     );
+
+  const [loadedHistogramScope, setLoadedHistogramScope] = useState<string>();
+  if (
+    loadedHistogramScope !== undefined &&
+    loadedHistogramScope !== searchScope
+  ) {
+    setLoadedHistogramScope(undefined);
+  }
+  const histogramDeferred =
+    dashboard == null &&
+    searchedSource?.kind === SourceKind.Log &&
+    loadedHistogramScope !== searchScope &&
+    searchedTimeRange[1].getTime() - searchedTimeRange[0].getTime() >
+      AUTO_HISTOGRAM_MAX_HOURS * 60 * 60 * 1000;
+  const loadHistogramButton = (
+    <Button
+      variant="secondary"
+      size="compact-xs"
+      onClick={() => setLoadedHistogramScope(searchScope)}
+    >
+      Load chart
+    </Button>
+  );
 
   // Stable key for persisting column widths in localStorage. Scoped per saved
   // search when one is loaded, else per source for ad-hoc searches.
@@ -2759,6 +2783,7 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
                             setIsFilterSidebarCollapsed(false)
                           }
                           histogramTimeChartConfig={histogramTimeChartConfig}
+                          enabled={!histogramDeferred}
                         />
                         <SearchNumRows
                           config={{
@@ -2778,46 +2803,52 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
                         className={searchPageStyles.timeChartContainer}
                         mih="0"
                       >
-                        <DBTimeChart
-                          sourceId={searchedConfig.source ?? undefined}
-                          showLegend={false}
-                          config={histogramTimeChartConfig}
-                          enabled={isReady}
-                          showDisplaySwitcher={false}
-                          showMVOptimizationIndicator={false}
-                          showDateRangeIndicator={false}
-                          queryKeyPrefix={QUERY_KEY_PREFIX}
-                          onTimeRangeSelect={handleTimeRangeSelect}
-                          onFocusSeries={handleFocusSeries}
+                        {histogramDeferred ? (
+                          loadHistogramButton
+                        ) : (
+                          <DBTimeChart
+                            sourceId={searchedConfig.source ?? undefined}
+                            showLegend={false}
+                            config={histogramTimeChartConfig}
+                            enabled={isReady}
+                            showDisplaySwitcher={false}
+                            showMVOptimizationIndicator={false}
+                            showDateRangeIndicator={false}
+                            queryKeyPrefix={QUERY_KEY_PREFIX}
+                            onTimeRangeSelect={handleTimeRangeSelect}
+                            onFocusSeries={handleFocusSeries}
+                          />
+                        )}
+                      </Box>
+                    )}
+                    {!histogramDeferred && (
+                      <Box flex="1" mih="0" px="sm">
+                        <PatternTable
+                          source={searchedSource}
+                          config={{
+                            ...chartConfig,
+                            dateRange: searchedTimeRange,
+                            // Carry the source's select-alias definitions so the
+                            // rebuilt pattern query can filter on aliased columns
+                            // (e.g. `ServiceName as service`) without hitting
+                            // "Unknown identifier". Mirrors the results,
+                            // histogram, and heatmap configs.
+                            with: aliasWith,
+                          }}
+                          bodyValueExpression={
+                            searchedSource
+                              ? (getEventBody(searchedSource) ?? '')
+                              : (chartConfig.implicitColumnExpression ?? '')
+                          }
+                          patternColumn={patternColumn}
+                          draftPatternColumn={draftPatternColumn}
+                          onDraftPatternColumnChange={setDraftPatternColumn}
+                          onSubmit={onSubmit}
+                          totalCountConfig={histogramTimeChartConfig}
+                          totalCountQueryKeyPrefix={QUERY_KEY_PREFIX}
                         />
                       </Box>
                     )}
-                    <Box flex="1" mih="0" px="sm">
-                      <PatternTable
-                        source={searchedSource}
-                        config={{
-                          ...chartConfig,
-                          dateRange: searchedTimeRange,
-                          // Carry the source's select-alias definitions so the
-                          // rebuilt pattern query can filter on aliased columns
-                          // (e.g. `ServiceName as service`) without hitting
-                          // "Unknown identifier". Mirrors the results,
-                          // histogram, and heatmap configs.
-                          with: aliasWith,
-                        }}
-                        bodyValueExpression={
-                          searchedSource
-                            ? (getEventBody(searchedSource) ?? '')
-                            : (chartConfig.implicitColumnExpression ?? '')
-                        }
-                        patternColumn={patternColumn}
-                        draftPatternColumn={draftPatternColumn}
-                        onDraftPatternColumnChange={setDraftPatternColumn}
-                        onSubmit={onSubmit}
-                        totalCountConfig={histogramTimeChartConfig}
-                        totalCountQueryKeyPrefix={QUERY_KEY_PREFIX}
-                      />
-                    </Box>
                   </Flex>
                 )}
               {analysisMode === 'delta' &&
@@ -2851,7 +2882,7 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
                             }
                             histogramTimeChartConfig={histogramTimeChartConfig}
                             enableParallelQueries
-                            enabled={backgroundReady}
+                            enabled={backgroundReady && !histogramDeferred}
                           />
                           <Group gap="sm" align="center">
                             <LogFontSizeControl />
@@ -2888,19 +2919,23 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
                           className={searchPageStyles.timeChartContainer}
                           mih="0"
                         >
-                          <DBTimeChart
-                            sourceId={searchedConfig.source ?? undefined}
-                            showLegend={false}
-                            config={histogramTimeChartConfig}
-                            enabled={isReady && backgroundReady}
-                            showDisplaySwitcher={false}
-                            showMVOptimizationIndicator={false}
-                            showDateRangeIndicator={false}
-                            queryKeyPrefix={QUERY_KEY_PREFIX}
-                            onTimeRangeSelect={handleTimeRangeSelect}
-                            onFocusSeries={handleFocusSeries}
-                            enableParallelQueries
-                          />
+                          {histogramDeferred ? (
+                            loadHistogramButton
+                          ) : (
+                            <DBTimeChart
+                              sourceId={searchedConfig.source ?? undefined}
+                              showLegend={false}
+                              config={histogramTimeChartConfig}
+                              enabled={isReady && backgroundReady}
+                              showDisplaySwitcher={false}
+                              showMVOptimizationIndicator={false}
+                              showDateRangeIndicator={false}
+                              queryKeyPrefix={QUERY_KEY_PREFIX}
+                              onTimeRangeSelect={handleTimeRangeSelect}
+                              onFocusSeries={handleFocusSeries}
+                              enableParallelQueries
+                            />
+                          )}
                         </Box>
                       )}
                     </>

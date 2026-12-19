@@ -7,7 +7,7 @@
 # - Mongo
 # - Otel Collector (otelcol)
 
-ARG NODE_VERSION=26.15.0
+ARG NODE_VERSION=22.24.0
 ARG CLICKHOUSE_VERSION=26.5
 ARG OTEL_COLLECTOR_VERSION=0.155.0
 ARG OTEL_COLLECTOR_CORE_VERSION=1.61.0
@@ -42,7 +42,7 @@ RUN go mod download
 COPY packages/otel-collector/ ./
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /migrate ./cmd/migrate
 
-FROM gcr.io/highlevel-staging/node:26-alpine-hardened@sha256:8103804e2eea82de88472399ec03d4f2903e95f50c8345bd3248c64f249e19e0 AS node_base
+FROM gcr.io/highlevel-staging/node:22-alpine-hardened@sha256:c7de9756ba358623637a71424587ce5ecbf7b52322e23a6a4d1afd390e967654 AS node_base
 
 WORKDIR /app
 
@@ -108,7 +108,7 @@ RUN --mount=type=cache,target=/root/.yarn/berry/cache,id=yarn-cache \
 
 
 # prod ############################################################################################
-FROM gcr.io/highlevel-staging/node:26-alpine-hardened@sha256:8103804e2eea82de88472399ec03d4f2903e95f50c8345bd3248c64f249e19e0 AS prod
+FROM gcr.io/highlevel-staging/node:22-alpine-hardened@sha256:c7de9756ba358623637a71424587ce5ecbf7b52322e23a6a4d1afd390e967654 AS prod
 
 LABEL org.opencontainers.image.vendor="HyperDX" \
       org.opencontainers.image.title="HyperDX Production" \

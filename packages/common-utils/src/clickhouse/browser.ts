@@ -198,12 +198,24 @@ export class ClickhouseClient extends BaseClickhouseClient {
     // Settings discovery can outlive the observer that requested this query.
     if (abort_signal?.aborted) throw abort_signal.reason;
 
+    // ClickHouse checks for HTTP disconnects only in read-only mode.
+    // Send this as a setting so it also works when SQL is sent as multipart data.
+    if (
+      abort_signal &&
+      connectionId &&
+      connectionId !== 'local' &&
+      /^\s*(SELECT|WITH|EXPLAIN|SHOW|DESC|DESCRIBE)\b/i.test(query)
+    ) {
+      clickhouseSettings = { ...clickhouseSettings, readonly: '2' };
+    }
+
     // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- client library type mismatch
     return this.getClient().query({
       query,
       query_params,
       format,
-      abort_signal,
+      // The web SDK assigns to onabort, so sibling requests need distinct signals.
+      abort_signal: abort_signal && AbortSignal.any([abort_signal]),
       http_headers: httpHeaders,
       clickhouse_settings: clickhouseSettings,
       query_id: queryId,

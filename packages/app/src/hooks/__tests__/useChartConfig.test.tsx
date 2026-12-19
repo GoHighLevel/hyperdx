@@ -1710,6 +1710,37 @@ describe('useChartConfig', () => {
       queryClient.clear();
     });
 
+    it('aborts every previous timeline window when the search term changes', async () => {
+      const { config, requestSignals, response, resolveRequests } =
+        setupKeywordQueries();
+      const { rerender, unmount } = renderHook(
+        ({ where }) =>
+          useQueriedChartConfig(
+            { ...config, where },
+            {
+              queryKey: ['search', where],
+              enableQueryChunking: true,
+              enableParallelQueries: true,
+              retry: false,
+            },
+          ),
+        { initialProps: { where: 'first' }, wrapper },
+      );
+      await waitFor(() => expect(requestSignals).toHaveLength(2));
+      const superseded = requestSignals.slice();
+      rerender({ where: 'second' });
+      await waitFor(() =>
+        expect(superseded.every(signal => signal?.aborted)).toBe(true),
+      );
+      await waitFor(() => expect(requestSignals.length).toBeGreaterThan(2));
+      const replacement = requestSignals.slice(2);
+      expect(replacement.every(signal => signal && !signal.aborted)).toBe(true);
+      await act(async () => resolveRequests[2](response(1)));
+      unmount();
+      expect(replacement.every(signal => signal?.aborted)).toBe(true);
+      queryClient.clear();
+    });
+
     it('does not launch more keyword windows after cancellation', async () => {
       const { config, resolveRequests, response } = setupKeywordQueries();
       const queryKey = ['keyword-cancel'];
