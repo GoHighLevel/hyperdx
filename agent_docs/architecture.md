@@ -203,3 +203,27 @@ query-prefix kill. Both ClickHouse clients recheck cancellation after settings
 discovery so abandoned work cannot dispatch late. Explicit quoted identifier
 searches retain equality semantics; substring searches are never silently
 narrowed.
+
+
+### Historical search analytics readiness
+
+The initial-results gate releases optional search analytics on the first real streamed log row, or after an empty result has exhausted all pages in the selected range. A completed empty intermediate time window is not an exhausted search. The row table forwards pagination state to the readiness hook; query predicates, ordering and page generation are unchanged.
+
+## Query-result cache compatibility
+
+The shared ClickHouse client disables result caching for requests that
+explicitly allow partial results through overflow modes. It preserves those
+modes and query budgets. If an inherited or SQL-level setting instead triggers
+ClickHouse's `QUERY_CACHE_USED_WITH_NON_THROW_OVERFLOW_MODE` error, it retries
+once without result caching. This error is rejected before query execution;
+memory, timeout, permission and other failures are not retried by this recovery.
+
+An inline cache setting takes precedence over request settings, so recovery
+edits only supported `use_query_cache` assignments in SQL SETTINGS clauses.
+Filters, quoted strings, comments, parameters used by predicates and limits
+remain intact. Unsupported cache expressions or SQL over 128 KB retain the
+original error. Cache disabling is per request, including settings-bootstrap
+calls; no source, user profile or server setting is changed persistently.
+Compatible requests retain their configured cache behaviour. This does not make
+historical scans faster, guarantee cache residency, or resolve a readonly
+profile that forbids cache changes.

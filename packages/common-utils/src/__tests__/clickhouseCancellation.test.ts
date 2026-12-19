@@ -20,9 +20,9 @@ class TestNodeClient extends NodeClient {
 }
 class TestBrowserClient extends BrowserClient {
   settings = jest.fn(async () => ({}));
-  constructor() {
+  constructor(fetch?: typeof globalThis.fetch) {
     super(options);
-    this.client = createWebClient({ url: options.host });
+    this.client = createWebClient({ url: options.host, fetch });
   }
   protected async processClickhouseSettings() {
     return this.settings();
@@ -79,3 +79,41 @@ for (const [name, create] of [
     });
   });
 }
+
+it('aborts every browser fetch sharing a superseded search signal', async () => {
+  const fetchSignals: AbortSignal[] = [];
+  const fetch = jest.fn<
+    ReturnType<typeof globalThis.fetch>,
+    Parameters<typeof globalThis.fetch>
+  >(async (url, init) => {
+    if (!init?.signal) throw new Error('Missing fetch signal');
+    expect(new URL(String(url)).searchParams.get('readonly')).toBe('2');
+    const signal = init.signal;
+    fetchSignals.push(signal);
+    return new Promise<Response>((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), {
+        once: true,
+      });
+    });
+  });
+  const client = new TestBrowserClient(fetch);
+  const previous = new AbortController();
+  const dispatched = [1, 2, 3].map(id =>
+    client.query({
+      query: `SELECT ${id}`,
+      abort_signal: previous.signal,
+      connectionId: 'test-connection',
+    }),
+  );
+  const completion = Promise.allSettled(dispatched);
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(fetchSignals).toHaveLength(3);
+  } finally {
+    previous.abort();
+  }
+  expect(fetchSignals.filter(signal => signal.aborted)).toHaveLength(3);
+  expect((await completion).every(result => result.status === 'rejected')).toBe(
+    true,
+  );
+});

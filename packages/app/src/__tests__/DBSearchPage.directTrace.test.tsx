@@ -18,6 +18,7 @@ let mockDirectTraceId: string | null = null;
 let latestCountProps: Record<string, unknown> | null = null;
 let latestHistogramProps: Record<string, unknown> | null = null;
 let mockCountFailure = false;
+let mockRangeHours = 1;
 let mockSearchedConfig: Record<string, any> = {};
 let mockSources: any[] = [];
 // When true, useSources() reports the list as still loading, so tests can
@@ -118,7 +119,9 @@ jest.mock('@/timeQuery', () => ({
     isReady: true,
     searchedTimeRange: [
       new Date('2024-04-01T00:00:00.000Z'),
-      new Date('2024-04-02T00:00:00.000Z'),
+      new Date(
+        Date.parse('2024-04-01T00:00:00.000Z') + mockRangeHours * 3600000,
+      ),
     ],
     onSearch: mockOnSearch,
     onTimeRangeSelect: mockOnTimeRangeSelect,
@@ -319,6 +322,9 @@ jest.mock('@tanstack/react-query', () => ({
 describe('DBSearchPage direct trace flow', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockRangeHours = 1;
+    latestCountProps = null;
+    latestHistogramProps = null;
     latestDirectTracePanelProps = null;
     latestRowTableProps = null;
     mockSourcesLoading = false;
@@ -402,6 +408,56 @@ describe('DBSearchPage direct trace flow', () => {
     expect(
       screen.getByRole('button', { name: 'Add filter' }),
     ).toBeInTheDocument();
+  });
+
+  it('shows the incident guide to log-search users without a query action', async () => {
+    mockDirectTraceId = null;
+    mockSearchedConfig = { ...mockSearchedConfig, source: 'log-source' };
+    window.history.pushState({}, '', '/search?source=log-source');
+    await act(async () => renderWithMantine(<DBSearchPage />));
+    expect(
+      screen.getByRole('button', { name: 'Quick incident guide' }),
+    ).toHaveAttribute('type', 'button');
+  });
+
+  it('does not show the HTTP incident guide for a trace source', async () => {
+    mockDirectTraceId = null;
+    mockSearchedConfig = { ...mockSearchedConfig, source: 'trace-source' };
+    window.history.pushState({}, '', '/search?source=trace-source');
+    await act(async () => renderWithMantine(<DBSearchPage />));
+    expect(
+      screen.queryByRole('button', { name: 'Quick incident guide' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('defers the histogram and its shared count for long log searches', async () => {
+    mockDirectTraceId = null;
+    mockRangeHours = 7;
+    mockSearchedConfig = { ...mockSearchedConfig, source: 'log-source' };
+    window.history.pushState({}, '', '/search?source=log-source');
+    const view = renderWithMantine(<DBSearchPage />);
+
+    expect(await screen.findByTestId('independent-row-results')).toBeVisible();
+    act(() => latestRowTableProps?.onInitialResultsReady());
+    expect(latestCountProps?.enabled).toBe(false);
+    expect(latestHistogramProps?.enabled ?? false).toBe(false);
+    const loadChart = screen.getByRole('button', { name: 'Load chart' });
+    act(() => loadChart.click());
+    await waitFor(() => expect(latestHistogramProps?.enabled).toBe(true));
+    expect(latestCountProps?.enabled).toBe(true);
+
+    mockSearchedConfig = {
+      ...mockSearchedConfig,
+      where: 'deployment_name:other',
+    };
+    view.rerender(
+      <MantineProvider>
+        <DBSearchPage />
+      </MantineProvider>,
+    );
+    act(() => latestRowTableProps?.onInitialResultsReady());
+    expect(screen.getByRole('button', { name: 'Load chart' })).toBeVisible();
+    expect(latestCountProps?.enabled).toBe(false);
   });
 
   it('prioritizes the first log page and leaves results mounted when background counts fail', async () => {

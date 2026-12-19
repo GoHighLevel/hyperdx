@@ -2132,6 +2132,7 @@ function DBSqlRowTableComponent({
 
   useNotifyInitialResultsReady(data, {
     isFetching,
+    hasNextPage,
     isPlaceholderData,
     isError,
     onReady: onInitialResultsReady,
