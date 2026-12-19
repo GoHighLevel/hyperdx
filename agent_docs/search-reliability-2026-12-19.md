@@ -1,6 +1,6 @@
 # Thirty-day search reliability candidate — 19 December 2026
 
-Status: draft PR preparation; no production deployment, DDL or historical index
+Status: draft PRs; image publication blocked; no production deployment, DDL or historical index
 backfill is performed by this change. The acceptance criterion is successful,
 correct search results before latency comparisons. Raising a timeout alone does
 not meet it.
@@ -92,12 +92,17 @@ predicate compatibility and pruning, not production speed or storage overhead.
 ## Verification and release conditions
 
 Existing parser, metadata, view and query-rendering checks passed (790 tests,
-55 snapshots). API search/tracing checks and client cancellation/cache checks
-also passed. API production type-checking and the shared production build passed.
+55 snapshots). API search/tracing checks (172) and client cancellation/cache
+checks (30) also passed. API production type-checking and the shared production build passed.
 Focused additions cover concrete cancellation/deadline and IP
 correctness failures in existing suites; no new tracked test suite was created.
-Full production build, final independent review and compiled-image evidence are
-recorded below when available. Local fixtures are not production-scale evidence.
+Independent review found and verified fixes for stalled metadata waits, shared
+pending-read cancellation, post-close dispatch and non-throwing sort overflow.
+No findings remained in the final focused source/migration review. Local fixtures
+are not production-scale evidence. Broad common-utils type checking still has
+the six pre-existing metadata-test diagnostics recorded by the earlier candidate;
+it is not reported as passing. Full frontend/image build and compiled-image
+checks remain unverified because of the build-access blocker below.
 
 The isolated rehearsal uses ClickHouse 26.6.8.7; production is 26.6.1.2759. Exact
 production-patch EXPLAIN and correctness checks remain an operator gate before
@@ -107,6 +112,36 @@ was rejected by VPC Service Controls; using the existing approved bucket resolve
 submission without changing policy. Fixture build
 `9558a7c3-4ea2-4267-af89-9228801ad369` succeeded; it records the initial experiment,
 not proof of the subsequently corrected Map indexes.
+
+The exact final migration (SHA-256
+`06b89685027cd4c22c283c860a764d28af04a8b9d47a24bab04a1279b6cfcadc`)
+was also executed against isolated synthetic tables, replacing only database/table
+names. All eight before/after result cases matched. Literal reads were
+200,048 → 65,536; structured/message reads 200,048 → 65,560. Both Map indexes
+appeared on all eight branches. Raw fixture evidence remains ignored locally;
+no production log contents or credentials were captured in this report.
+
+## Image build blocker
+
+Committed application source is `3973bf93970265ea0424f21aa2a793f85a5bffcb`.
+The source archive contains 2,175 tracked files plus three disposable isolated
+image checks; archive SHA-256 is
+`2f11b25302ecc9c836b0221b6c84c313bfabf12da8ab778887d8e7ece3e29ce3`.
+Build `c888362a-d4c5-4327-8f75-209a94c63094` starts in `us-east1` but fails before
+compilation while pulling the existing pinned hardened Node image. Audit records
+for the Cloud Build service account confirm VPC Service Controls reason
+`NETWORK_NOT_IN_SAME_SERVICE_PERIMETER` for the staging registry. Correcting the
+region and explicit log bucket resolved submission, not registry access.
+
+No private worker pool was listed in staging `us-east1`. Local Docker became
+available, but host free space fell to about 500 MiB, insufficient for the image
+build. The exact committed candidate was not rebuilt using another base image,
+and no policy or IAM change was attempted. Publishing the verified image requires
+an approved build runner with registry access, or sufficient local Docker space.
+The paired Helm draft retains the currently deployed image until the new artifact
+is built and checked. Do not merge it as a completed release candidate yet.
+
+## Pending production acceptance
 
 After owner merges and separately authorizes database execution, verify all eight
 index definitions, measure storage/build overhead on a representative partition,
