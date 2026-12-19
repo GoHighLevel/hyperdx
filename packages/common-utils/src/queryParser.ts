@@ -1670,6 +1670,34 @@ export class CustomSchemaSQLSerializerV2 extends SQLSerializer {
       const shouldUseTokenBf =
         !context.implicitColumnExpression && !context.bodyExpression;
 
+      // IP punctuation is significant. A substring index keeps the existing
+      // literal predicate without intersecting unrelated octets or IPv6 groups.
+      if (
+        !prefixWildcard &&
+        !suffixWildcard &&
+        this.useTextIndexForImplicitColumn !== UseTextIndex.Disabled &&
+        ipAddressSchema.safeParse(term).success &&
+        (await this.enableTextIndexPromise)
+      ) {
+        const expression = `lowerUTF8(${column})`;
+        const indexes = await this.skipIndicesPromise;
+        if (
+          indexes?.some(
+            index =>
+              index.type === 'text' &&
+              normalizeChExpression(index.expression) ===
+                normalizeChExpression(expression) &&
+              index.typeFull.replace(/[\s']+/g, '') ===
+                'text(tokenizer=ngrams(4))',
+          )
+        ) {
+          return SqlString.format(
+            `(? ${isNegatedField ? 'NOT ' : ''}LIKE lower(?))`,
+            [SqlString.raw(expression), `%${escapeLikePattern(term)}%`],
+          );
+        }
+      }
+
       if (prefixWildcard || suffixWildcard) {
         return SqlString.format(
           `(lower(?) ${isNegatedField ? 'NOT ' : ''}LIKE lower(?))`,

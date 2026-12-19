@@ -1,7 +1,10 @@
 import type { UserRole } from '@hyperdx/common-utils/dist/types';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import type {
   CallToolResult,
+  ServerNotification,
+  ServerRequest,
   ToolAnnotations,
 } from '@modelcontextprotocol/sdk/types.js';
 import type { AnyZodObject } from 'zod';
@@ -16,7 +19,13 @@ export type McpContext = {
    * Identity of the calling MCP client application, parsed from User-Agent.
    */
   mcpClient?: McpClientInfo;
+  abortSignal?: AbortSignal;
 };
+
+export type ToolRequestContext = RequestHandlerExtra<
+  ServerRequest,
+  ServerNotification
+>;
 
 /**
  * The result shape every MCP tool handler should return.
@@ -48,7 +57,10 @@ export type RegisterToolFn = <TSchema extends AnyZodObject>(
      */
     annotations?: ToolAnnotations;
   },
-  handler: (args: TSchema['_output']) => Promise<ToolResult>,
+  handler: (
+    args: TSchema['_output'],
+    extra?: ToolRequestContext,
+  ) => Promise<ToolResult>,
 ) => void;
 
 export type ToolRegistrar = {

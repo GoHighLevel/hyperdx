@@ -210,6 +210,13 @@ export class MetadataCache {
   private cache = new Map<string, any>();
   private pendingQueries = new Map<string, Promise<any>>();
 
+  /** Share completed values, but never another request's cancellable reads. */
+  fork(): MetadataCache {
+    const requestCache = new MetadataCache();
+    requestCache.cache = this.cache;
+    return requestCache;
+  }
+
   // this should be getOrUpdate... or just query to follow react query
   get<T>(key: string): T | undefined {
     return this.cache.get(key);
@@ -2185,15 +2192,23 @@ export class Metadata {
       // Preserve whitespace inside quoted identifiers: `raw_ log` is a
       // different column from raw_log, even though both can hold text.
       const name =
-        /^lower\s*\(\s*([A-Za-z_][A-Za-z0-9_]*|`[A-Za-z_][A-Za-z0-9_]*`|"[A-Za-z_][A-Za-z0-9_]*")\s*\)$/.exec(
+        /^(?:lower|lowerUTF8)\s*\(\s*([A-Za-z_][A-Za-z0-9_]*|`[A-Za-z_][A-Za-z0-9_]*`|"[A-Za-z_][A-Za-z0-9_]*")\s*\)$/.exec(
           expression.trim(),
         )?.[1];
       return name == null ? undefined : unquoteIdentifier(name);
     };
-    const hasSupportedTokenizer = (index: SkipIndexMetadata) =>
-      index.type === 'text' &&
-      index.typeFull.replace(/[\s']+/g, '') ===
-        'text(tokenizer=splitByNonAlpha)';
+    const indexContract = (index: SkipIndexMetadata) =>
+      `${index.expression.replace(/[\s`"]+/g, '')}:${index.typeFull.replace(/[\s']+/g, '')}`;
+    const hasSupportedTokenizer = (index: SkipIndexMetadata) => {
+      const tokenizer = index.typeFull.replace(/[\s']+/g, '');
+      return (
+        index.type === 'text' &&
+        ((/^lower\s*\(/.test(index.expression) &&
+          tokenizer === 'text(tokenizer=splitByNonAlpha)') ||
+          (/^lowerUTF8\s*\(/.test(index.expression) &&
+            tokenizer === 'text(tokenizer=ngrams(4))'))
+      );
+    };
 
     return (branches[0] ?? [])
       .filter(index => {
@@ -2211,7 +2226,8 @@ export class Metadata {
           indices.some(
             candidate =>
               hasSupportedTokenizer(candidate) &&
-              indexedColumn(candidate.expression) === columnName,
+              indexedColumn(candidate.expression) === columnName &&
+              indexContract(candidate) === indexContract(index),
           ),
         );
       })
@@ -3455,8 +3471,18 @@ export function tcFromSource(source?: TSource): TableConnection {
 }
 
 const __LOCAL_CACHE__ = new MetadataCache();
+const requestCaches = new WeakMap<BaseClickhouseClient, MetadataCache>();
 
 // TODO: better to init the Metadata object on the client side
 // also the client should be able to choose the cache strategy
-export const getMetadata = (clickhouseClient: BaseClickhouseClient) =>
-  new Metadata(clickhouseClient, __LOCAL_CACHE__);
+export const getMetadata = (clickhouseClient: BaseClickhouseClient) => {
+  if (!clickhouseClient.isolateMetadataRequests) {
+    return new Metadata(clickhouseClient, __LOCAL_CACHE__);
+  }
+  let cache = requestCaches.get(clickhouseClient);
+  if (!cache) {
+    cache = __LOCAL_CACHE__.fork();
+    requestCaches.set(clickhouseClient, cache);
+  }
+  return new Metadata(clickhouseClient, cache);
+};

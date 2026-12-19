@@ -1542,6 +1542,49 @@ describe('CustomSchemaSQLSerializerV2 - text indices', () => {
       });
   });
 
+  it.each(['52.128.242.94', '2001:DB8::1'])(
+    'keeps literal IP matching with the optional substring index: %s',
+    async term => {
+      metadata.getSkipIndices = jest.fn().mockResolvedValue([
+        {
+          name: 'literal',
+          type: 'text',
+          typeFull: 'text(tokenizer = ngrams(4))',
+          expression: 'lowerUTF8(Body)',
+          granularity: 100000000,
+        },
+      ]);
+      for (const negate of ['', '-']) {
+        const serializer = new CustomSchemaSQLSerializerV2({
+          metadata,
+          databaseName,
+          tableName,
+          connectionId,
+          implicitColumnExpression: 'Body',
+        });
+        const sql = await new SearchQueryBuilder(
+          `${negate}"${term}"`,
+          serializer,
+        ).build();
+        expect(sql).toContain(
+          `lowerUTF8(Body) ${negate ? 'NOT ' : ''}LIKE lower('%${term}%')`,
+        );
+        expect(sql).not.toContain('hasAllTokens');
+      }
+      const disabled = new CustomSchemaSQLSerializerV2({
+        metadata,
+        databaseName,
+        tableName,
+        connectionId,
+        implicitColumnExpression: 'Body',
+        useTextIndexForImplicitColumn: UseTextIndex.Disabled,
+      });
+      expect(
+        await new SearchQueryBuilder(`"${term}"`, disabled).build(),
+      ).not.toContain('lowerUTF8');
+    },
+  );
+
   it('should use hasAllTokens when text index exists', async () => {
     metadata.getSkipIndices = jest.fn().mockResolvedValue([
       {

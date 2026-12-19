@@ -31,6 +31,32 @@ server authorization remain unchanged.
 > the MCP server. The documentation below applies to self-hosted HyperDX v2
 > (Free and Enterprise).
 
+## Search execution budget
+
+`clickstack_search` and the external search API use
+`HYPERDX_SEARCH_TIMEOUT_SECONDS` (default 300 seconds; supported integer range
+1–900). A smaller positive source `max_execution_time` remains effective.
+Memory and scan limits remain unchanged. Invalid environment values fall back
+to 300 seconds. Other MCP query tools retain their existing 30-second budget.
+
+Configure the ingress read timeout and MCP client's tool/request timeout above
+the search budget plus its two-second error-response allowance. For a 300-second
+budget, the production candidate uses a 330-second ingress timeout; clients
+should allow at least that long. A shorter client deadline can still interrupt a
+valid server-side search. The browser's existing team query timeout also remains
+effective and is not increased automatically.
+
+Cancelled or expired searches return errors, never a successful empty result.
+Search rejects source settings that explicitly request non-throwing timeout,
+read, sort or other overflow, because those can turn an incomplete scan into success.
+Completed metadata is reusable, while cancellable searches own their in-flight
+metadata reads. Denoising remains optional: its failure returns the completed raw
+results with `denoised.skipped`, and disconnect cancellation is forwarded to it.
+
+These limits are request safeguards. They do not establish that a sparse
+30-day search can finish within the budget; index coverage and representative
+queries must be verified separately.
+
 ## Endpoint
 
 The MCP server is available at the `/api/mcp` path on your HyperDX instance. For
