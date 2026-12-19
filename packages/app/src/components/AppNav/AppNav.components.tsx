@@ -14,6 +14,7 @@ import {
 } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import {
+  IconApi,
   IconBook,
   IconBrandDiscord,
   IconBug,
@@ -76,6 +77,7 @@ type AppNavUserMenuProps = {
   isViewingAsDeveloper?: boolean;
   onToggleDeveloperView?: () => void;
   showTeamSettings?: boolean;
+  showPersonalApiSettings?: boolean;
 };
 
 const getUserInitials = (userName: string) => {
@@ -96,6 +98,7 @@ export const AppNavUserMenu = ({
   isViewingAsDeveloper,
   onToggleDeveloperView,
   showTeamSettings = true,
+  showPersonalApiSettings = false,
 }: AppNavUserMenuProps) => {
   const { isCollapsed } = React.use(AppNavContext);
   const resolvedUserName = userName.trim() || 'User';
@@ -173,6 +176,15 @@ export const AppNavUserMenu = ({
             leftSection={<IconSettings size={16} />}
           >
             Team Settings
+          </Menu.Item>
+        ) : showPersonalApiSettings ? (
+          <Menu.Item
+            data-testid="personal-api-settings-menu-item"
+            href="/team?tab=api-agents"
+            component={Link}
+            leftSection={<IconApi size={16} />}
+          >
+            API &amp; Agents
           </Menu.Item>
         ) : null}
         <Menu.Item
