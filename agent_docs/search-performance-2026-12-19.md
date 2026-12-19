@@ -73,6 +73,10 @@ No schema, index, source, profile, resource limit or autoscaling change is inclu
 - Existing parser, renderer, cancellation and cache compatibility checks:
   637 checks and 54 snapshots passed on the combined candidate.
 - Existing search-page and active-filter checks: 56 passed after conflict resolution.
+- Existing readiness, telemetry, chart and manual-estimate checks: 91 passed
+  against this candidate's rebuilt shared package. An initial run resolved stale
+  shared-worktree outputs and failed; rebuilding and resolving the candidate's
+  own outputs fixed the environment without changing tests or assertions.
 - Direct generated-SQL checks cover IPv4, IPv6, negation, normal words/paths,
   supported/older servers, explicit overrides, missing limits and failed probes.
 - Actual ClickHouse synthetic predicates passed for five IP/negation cases;
@@ -84,8 +88,42 @@ No schema, index, source, profile, resource limit or autoscaling change is inclu
   points to the new candidate source. These are not marked as passing.
 - No new tracked test suites were authored for this change. Existing tests from
   the production source are retained with the baseline.
-- Production image build, authenticated browser verification and paired GCP
-  comparison remain separate release gates; this document does not claim them.
+- Production image build and compiled-image checks passed; details follow below.
+  Authenticated browser verification and paired GCP comparison remain pending.
+
+## Built artifact
+
+Cloud Build `ff6dc675-218b-4815-bed4-b1a7766b7ef2` completed successfully on
+19 December 2026 at 04:42:17 UTC. It built application source
+`0e2d4b355080e43d808cb5ff6bbc43fc124eaf8e` as
+`2.38.0-custom.82-ordered-search-0e2d4b35`, digest
+`sha256:2b31716671f12bc383e4137073abcb8087ab1dee1bfc10365ca76b9d09ec5e21`.
+All 2,174 archived tracked files were checked against that Git revision. The
+archive SHA-256 is
+`669e322d860936a5d141f7dcfc43164f5df274008c8ad85256028dc70e07a7c7`.
+The only archive additions were two disposable image-verification scripts;
+application code came from Git. Subsequent evidence-only commits do not change
+the application source used by this image.
+
+The full API/frontend production build, frontend TypeScript check and compiled
+image checks passed. The image checks exercised the preserved HTTP shorthand,
+view metadata, bounded field discovery, cancellation, cache recovery, chart
+configuration and guide bundles; new checks exercised literal-IP SQL generation,
+ordered-read guards, overrides, compatibility fallback and the exact source
+revision. The non-root Node 22.24.0 image served its compiled frontend JavaScript
+over HTTP. These checks used fixtures inside an isolated container; they do not
+constitute authenticated production journeys or live search-latency verification.
+
+The first build submission was rejected because its default log bucket was
+outside the staging service perimeter. Using the existing staging Cloud Build
+bucket for logs satisfied the perimeter without policy or permission changes.
+
+Source draft: [HyperDX #38](https://github.com/GoHighLevel/hyperdx/pull/38).
+Production image-only draft: [Helm #1832](https://github.com/GoHighLevel/platform-infra-helm-charts/pull/1832).
+The source PR's code-quality gate reports `hardcoded_api_keys`; these findings
+remain with the gate owner per the owner's instruction. Passing image checks and
+the separate Orca secrets check do not waive that gate. Nothing was merged or
+deployed by this work.
 
 The owner merges the HyperDX PR into `stg` and production image PR into Helm
 `main` before production deployment. Then compare identical ranges, predicates,
