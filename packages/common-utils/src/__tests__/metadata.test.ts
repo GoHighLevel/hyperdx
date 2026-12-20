@@ -93,6 +93,31 @@ describe('MetadataCache', () => {
     expect(metadataCache.get('pending')).toBe('completed independently');
   });
 
+  it('does not publish a late optional fallback from an aborted request', async () => {
+    const controller = new AbortController();
+    const abandonedCache = metadataCache.fork(controller.signal);
+    const independentCache = metadataCache.fork();
+    let finish!: (value: string[]) => void;
+    const abandoned = abandonedCache.getOrFetch(
+      'indices',
+      () =>
+        new Promise<string[]>(resolve => {
+          finish = resolve;
+        }),
+    );
+    const rejected = expect(abandoned).rejects.toThrow('replaced');
+    controller.abort(new Error('replaced'));
+    expect(
+      await independentCache.getOrFetch('indices', async () => [
+        'confirmed index',
+      ]),
+    ).toEqual(['confirmed index']);
+    finish([]);
+    await rejected;
+    expect(metadataCache.get('indices')).toEqual(['confirmed index']);
+    expect(() => abandonedCache.set('indices', [])).toThrow('replaced');
+  });
+
   describe('getOrFetch', () => {
     it('should return cached value if it exists', async () => {
       const key = 'test-key';

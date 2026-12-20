@@ -35,7 +35,7 @@ import api from '@/api';
 import { IS_LOCAL_MODE } from '@/config';
 import { LOCAL_STORE_CONNECTIONS_KEY } from '@/connection';
 import { DEFAULT_FILTER_KEYS_FETCH_LIMIT } from '@/defaults';
-import { getMetadata } from '@/metadata';
+import { getMetadata, withMetadataRequest } from '@/metadata';
 import { useSource, useSources } from '@/source';
 import { toArray } from '@/utils';
 
@@ -104,13 +104,14 @@ export function useColumns(
       'useMetadata.useColumns',
       { connectionId, databaseName, tableName },
     ],
-    queryFn: async () => {
-      return metadata.getColumns({
-        databaseName,
-        tableName,
-        connectionId,
-      });
-    },
+    queryFn: async ({ signal }) =>
+      withMetadataRequest(metadata, signal, scopedMetadata =>
+        scopedMetadata.getColumns({
+          databaseName,
+          tableName,
+          connectionId,
+        }),
+      ),
     enabled: !!databaseName && !!tableName && !!connectionId,
     ...options,
   });
@@ -371,13 +372,14 @@ export function useTableMetadata(
       'useMetadata.useTableMetadata',
       { connectionId, databaseName, tableName },
     ],
-    queryFn: async () => {
-      return await metadata.getTableMetadata({
-        databaseName,
-        tableName,
-        connectionId,
-      });
-    },
+    queryFn: async ({ signal }) =>
+      withMetadataRequest(metadata, signal, scopedMetadata =>
+        scopedMetadata.getTableMetadata({
+          databaseName,
+          tableName,
+          connectionId,
+        }),
+      ),
     staleTime: 1000 * 60 * 5, // Cache every 5 min
     enabled: !!databaseName && !!tableName && !!connectionId,
     ...options,

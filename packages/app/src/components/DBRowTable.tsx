@@ -1839,13 +1839,21 @@ export function useConfigWithAdditionalSelect(
   config: BuilderChartConfigWithDateRange,
   sourceId?: string,
 ) {
+  return useConfigWithAdditionalSelectResult(config, sourceId).data;
+}
+
+export function useConfigWithAdditionalSelectResult(
+  config: BuilderChartConfigWithDateRange,
+  sourceId?: string,
+) {
   const { data: summarySource } = useSource({ id: sourceId });
   const [summaryFields] = useSummaryFields(sourceId);
-  const { data: tableMetadata } = useTableMetadata({
+  const tableMetadataQuery = useTableMetadata({
     databaseName: config.from.databaseName,
     tableName: config.from.tableName,
     connectionId: config.connection,
   });
+  const tableMetadata = tableMetadataQuery.data;
 
   // Only check for row-ID columns for row-level queries (sourceId present).
   // Skip for aggregate queries (e.g. patterns) where extra keys are irrelevant.
@@ -1861,7 +1869,7 @@ export function useConfigWithAdditionalSelect(
   const primaryKey = tableMetadata?.primary_key;
   const partitionKey = tableMetadata?.partition_key;
 
-  return useMemo(() => {
+  const data = useMemo(() => {
     if (primaryKey == null || partitionKey == null) {
       return undefined;
     }
@@ -1940,6 +1948,19 @@ export function useConfigWithAdditionalSelect(
     summarySource,
     summaryFields,
   ]);
+  const error = useMemo(
+    () =>
+      data
+        ? null
+        : (tableMetadataQuery.error ??
+          (tableMetadataQuery.isSuccess
+            ? new Error(
+                'Unable to prepare search: table metadata is unavailable',
+              )
+            : null)),
+    [data, tableMetadataQuery.error, tableMetadataQuery.isSuccess],
+  );
+  return { data, error, isPending: tableMetadataQuery.isPending === true };
 }
 
 function selectColumnMapWithoutAdditionalKeys(
@@ -2098,15 +2119,19 @@ function DBSqlRowTableComponent({
       : base;
   }, [me, config, orderByArray, source?.kind]);
 
-  const mergedConfig = useConfigWithAdditionalSelect(mergedConfigObj, sourceId);
+  const {
+    data: mergedConfig,
+    error: preparationError,
+    isPending: isPreparing,
+  } = useConfigWithAdditionalSelectResult(mergedConfigObj, sourceId);
 
   const {
     data,
     fetchNextPage,
     hasNextPage,
-    isFetching,
-    isError,
-    error,
+    isFetching: isFetchingRows,
+    isError: isRowsError,
+    error: rowsError,
     isPlaceholderData,
     refreshedUntil,
     retainedRowsDropped,
@@ -2129,6 +2154,9 @@ function DBSqlRowTableComponent({
     queryKeyPrefix,
     enableSmallFirstWindow,
   });
+  const isFetching = isFetchingRows || (enabled && isPreparing);
+  const error = preparationError ?? rowsError;
+  const isError = preparationError != null || isRowsError;
 
   useNotifyInitialResultsReady(data, {
     isFetching,

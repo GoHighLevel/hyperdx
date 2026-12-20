@@ -20,8 +20,8 @@ class TestNodeClient extends NodeClient {
 }
 class TestBrowserClient extends BrowserClient {
   settings = jest.fn(async () => ({}));
-  constructor(fetch?: typeof globalThis.fetch) {
-    super(options);
+  constructor(fetch?: typeof globalThis.fetch, abortSignal?: AbortSignal) {
+    super({ ...options, abortSignal });
     this.client = createWebClient({ url: options.host, fetch });
   }
   protected async processClickhouseSettings() {
@@ -33,10 +33,41 @@ class TestBrowserClient extends BrowserClient {
 }
 
 for (const [name, create] of [
-  ['node', () => new TestNodeClient(options)],
-  ['browser', () => new TestBrowserClient()],
+  [
+    'node',
+    (abortSignal?: AbortSignal) =>
+      new TestNodeClient({ ...options, abortSignal }),
+  ],
+  [
+    'browser',
+    (abortSignal?: AbortSignal) =>
+      new TestBrowserClient(undefined, abortSignal),
+  ],
 ] as const) {
   describe(`${name} query cancellation`, () => {
+    it('cancels metadata reads through the owning request signal', async () => {
+      const controller = new AbortController();
+      const client = create(controller.signal);
+      const dispatch = jest.fn(
+        async (_input: { abort_signal?: AbortSignal }) => ({
+          json: async () => ({ data: [] }),
+        }),
+      );
+      Object.assign(client.nativeClient(), { query: dispatch });
+      await client.query({
+        query: 'SELECT name FROM system.settings',
+        shouldSkipApplySettings: true,
+      });
+      const signal = dispatch.mock.calls[0][0].abort_signal;
+      controller.abort(new Error('search replaced'));
+      expect(signal?.aborted).toBe(true);
+      await expect(
+        client.query({ query: 'SELECT 1', shouldSkipApplySettings: true }),
+      ).rejects.toThrow('search replaced');
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      await client.close();
+    });
+
     it('does not reopen a closed client after metadata discovery finishes', async () => {
       const client = create();
       const dispatch = jest.fn();
