@@ -2220,7 +2220,10 @@ export class Metadata {
         ((/^lower\s*\(/.test(index.expression) &&
           tokenizer === 'text(tokenizer=splitByNonAlpha)') ||
           (/^lowerUTF8\s*\(/.test(index.expression) &&
-            tokenizer === 'text(tokenizer=ngrams(4))'))
+            [
+              'text(tokenizer=ngrams(4))',
+              'text(tokenizer=sparseGrams(3,5,4))',
+            ].includes(tokenizer)))
       );
     };
 

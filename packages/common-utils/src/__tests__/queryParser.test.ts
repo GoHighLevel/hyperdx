@@ -1542,14 +1542,19 @@ describe('CustomSchemaSQLSerializerV2 - text indices', () => {
       });
   });
 
-  it.each(['52.128.242.94', '2001:DB8::1'])(
-    'keeps literal IP matching with the optional substring index: %s',
-    async term => {
+  it.each([
+    ['52.128.242.94', 'text(tokenizer = ngrams(4))'],
+    ['2001:DB8::1', 'text(tokenizer = ngrams(4))'],
+    ['52.128.242.94', 'text(tokenizer = sparseGrams(3, 5, 4))'],
+    ['2001:DB8::1', 'text(tokenizer = sparseGrams(3, 5, 4))'],
+  ])(
+    'keeps literal IP matching with the optional substring index: %s / %s',
+    async (term, typeFull) => {
       metadata.getSkipIndices = jest.fn().mockResolvedValue([
         {
           name: 'literal',
           type: 'text',
-          typeFull: 'text(tokenizer = ngrams(4))',
+          typeFull,
           expression: 'lowerUTF8(Body)',
           granularity: 100000000,
         },
