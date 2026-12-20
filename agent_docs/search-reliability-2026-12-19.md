@@ -1,6 +1,7 @@
 # Thirty-day search reliability candidate — 19 December 2026
 
-Status: draft PRs; image publication blocked; no production deployment, DDL or historical index
+Status: draft PRs; verified image published to both registries and production Helm
+image updated; no production deployment, DDL or historical index
 backfill is performed by this change. The acceptance criterion is successful,
 correct search results before latency comparisons. Raising a timeout alone does
 not meet it.
@@ -84,7 +85,8 @@ manual and requires separate production execution/backfill authorization.
 The relocation preserved the SQL SHA-256 recorded below. A minimal local Docker
 build using this exact `.dockerignore` and `COPY .` included an ordinary sentinel
 file and excluded the operational SQL. This verifies the build-context rule;
-it does not replace the still-blocked full production-image build.
+it does not replace the full production-image checks, which subsequently passed
+through Jenkins on 20 December.
 
 The corrected SQL adds bloom filters on
 `getSubcolumn(json_payload, 'key_payload.headers.cf-connecting-ip')` and
@@ -150,8 +152,9 @@ available, but host free space fell to about 500 MiB, insufficient for the image
 build. The exact committed candidate was not rebuilt using another base image,
 and no policy or IAM change was attempted. Publishing the verified image requires
 an approved build runner with registry access, or sufficient local Docker space.
-The paired Helm draft retains the currently deployed image until the new artifact
-is built and checked. Do not merge it as a completed release candidate yet.
+At that checkpoint the paired Helm draft retained the currently deployed image.
+The Jenkins build and promotion below subsequently resolved image publication;
+production search and database gates remain open.
 
 ## Jenkins image publication — 20 December 2026
 
@@ -187,11 +190,30 @@ helper changed; application source was identical. Run #3 reused the build cache
 and completed verification/publication in 24 seconds. This is not a cold-build
 duration or the total recovery time.
 
-No deployment, merge, production-registry promotion, VPC-SC policy application,
-production SQL or historical backfill occurred. The existing production Helm
-draft still retains custom.82 pending production-registry promotion and its image
-pin update. Runtime smoke success does not establish 30-day search completeness,
+No deployment, merge, VPC-SC policy application, production SQL or historical
+backfill occurred. Runtime smoke success does not establish 30-day search completeness,
 latency, browser behavior against production data or parity with GCP Logging.
+
+## Production artifact and Helm preparation — 20 December 2026
+
+[Production Jenkins mirror run #1](https://jenkins.platform.prd.msgsndr.net/job/production/job/platform/job/hyperdx-search-reliability-prod-mirror-5a7fb7b9/1/)
+succeeded in 15 seconds, starting at 12:10:47 IST. It copied the verified source
+digest without rebuilding to
+`gcr.io/highlevel-backend/hyperdx:2.38.0-custom.83-search-reliability-5a7fb7b9`.
+Its preflight rejected a conflicting destination tag; its final check and an
+independent Artifact Registry lookup both confirmed
+`sha256:b77054ff5aef97be4aaad4a9f6db5ffaef3a570225d60cfed53b0bea4618bbc0`.
+The job archives `mirror-plan.json` and `image-mirror-result.json`.
+
+Helm draft [#1833](https://github.com/GoHighLevel/platform-infra-helm-charts/pull/1833)
+now selects this exact version tag in production custom values. The existing
+chart consumes version tags in its task semver condition, so no new digest field
+or chart-template change was introduced. Default-then-custom Helm lint and render
+passed, including the rendered image, 300-second application search budget and
+330-second ingress read budget. The commit changes only the candidate image tag;
+it does not deploy or prove the search acceptance criteria. Both PRs remain
+drafts for owner review. HyperDX #39's Code Quality Gate is currently failing;
+the Orca secret check passes. No gate was waived.
 
 ## Pending production acceptance
 
