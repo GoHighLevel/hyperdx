@@ -6,6 +6,10 @@
 -- Existing parts require separately approved, partition-by-partition MATERIALIZE
 -- INDEX operations. This file deliberately does not schedule a historical backfill.
 -- Keep existing indexes, columns, views, retention and ingestion unchanged.
+-- Do not execute this entire file as a first canary: ADD INDEX also affects new
+-- parts, and background merges can build indexes on older parts. Verify effective
+-- materialize_skip_indexes_on_merge/exclude_materialize_skip_indexes_on_merge
+-- settings and follow ../search-index-rollout.md before selecting any statement.
 
 ALTER TABLE prod_logs.fluentLogsBetaCluster
   ADD INDEX IF NOT EXISTS idx_raw_log_literal lowerUTF8(raw_log) TYPE text(tokenizer = ngrams(4)),
