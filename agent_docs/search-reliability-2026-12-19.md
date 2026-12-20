@@ -217,6 +217,32 @@ the Orca secret check passes. No gate was waived.
 
 ## Pending production acceptance
 
+Read-only production metadata on 20 December confirmed ClickHouse
+`26.6.1.2759` and all eight expected unified-view tables. None has
+`idx_raw_log_literal`, `idx_cf_connecting_ip` or `idx_event_message` yet. Their
+current text index remains `lower(raw_log)` with `text(tokenizer = splitByNonAlpha)`.
+The query account cannot read `system.parts`; the server explicitly denied
+`prodlogs_read_user` `SELECT` permission. Partition sizes and backfill cost are
+therefore unknown, rather than zero. Private metadata evidence is retained in
+the existing ignored task folder as `prod-metadata-preflight.json` and
+`prod-metadata-summary.json`.
+
+Production `EXPLAIN indexes=1` for the literal-IP query completed and showed
+time-based Min-Max, Partition and PrimaryKey pruning across eight branches,
+without a text/skip index for the IP predicate. Structured-IP and service/message
+EXPLAIN attempts exceeded the bounded 15-second limit; those failures are not
+evidence of index selection or absence. Plans are preserved in
+`prod-explain-preflight.json`. All eight tables are `SharedMergeTree`, partitioned
+by `toDate(timestamp)`, with `TTL toDate(timestamp) + toIntervalDay(30)`.
+This confirms that the next 30-day acceptance window must account for expiration
+of the original November 19 start, rather than silently reusing old counts.
+
+Before approving a historical canary, the ClickHouse operator must provide the
+target partition inventory through existing privileged access. No new grants,
+DDL or backfill were made to work around the read-only account. The public Docker
+tag for the exact server version was unavailable, so the 26.6.8.7 isolated fixture
+is not represented as exact-production-patch validation.
+
 After owner merges and separately authorizes database execution, verify all eight
 index definitions, measure storage/build overhead on a representative partition,
 and approve bounded historical materialization before claiming old logs benefit.
@@ -226,6 +252,10 @@ coverage verification, repeat all three searches at least three times, plus abse
 terms, pagination and cancellation. Reconcile record identities/counts over a
 bounded range with GCP before making completeness or speed claims. Verify browser
 responsiveness and the actual client timeout, not just direct API calls.
+Freeze the same UTC interval and comparable project/service population for both
+systems. If the original November 19–December 19 interval has aged beyond either
+system's retention, record a fresh shared 30-day interval as a new baseline;
+do not compare its latency or counts directly with the older measurements.
 
 Application rollback is the existing custom.82 image and prior timeout values
 through the release process. Additive indexes may remain during application
