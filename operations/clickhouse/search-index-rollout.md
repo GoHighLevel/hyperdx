@@ -8,14 +8,14 @@ the measured results in the
 
 ## Scope and dependencies
 
-| Work                                                | State and acceptance                                                                                                                                                |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Correctness and GCP comparison                      | Protocol below; existing webhook sample agrees, IP completion remains failed.                                                                                       |
-| Three search indexes on eight backing tables        | Definitions merged in [one-off SQL](one-off/20261219-add-search-indexes.sql); production execution pending operator access and bounded canary.                      |
-| Historical index materialization                    | Pending inventory, capacity baseline and canary; not scheduled by Helm or application startup.                                                                      |
-| Outer request timeout                               | [Terraform draft #246](https://github.com/GoHighLevel/platform-terraform-gcp-infra/pull/246), 120 to 360 seconds; shared backend, owner merge/apply still required. |
-| Search preparation deadline and prerequisite errors | Separate application follow-up; verify public UI, MCP and API independently.                                                                                        |
-| Search-oriented projection or dedicated table       | Conditional investigation only if measured pruning remains inadequate. No speculative duplicate storage or dual-write change.                                       |
+| Work                                                | State and acceptance                                                                                                                                                                         |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Correctness and GCP comparison                      | Protocol below; existing webhook sample agrees, IP completion remains failed.                                                                                                                |
+| Three search indexes on eight backing tables        | Definitions merged in [one-off SQL](one-off/20261219-add-search-indexes.sql); production execution pending operator access and bounded canary.                                               |
+| Historical index materialization                    | Pending inventory, capacity baseline and canary; not scheduled by Helm or application startup.                                                                                               |
+| Outer request timeout                               | [Terraform draft #246](https://github.com/GoHighLevel/platform-terraform-gcp-infra/pull/246), 120 to 360 seconds; shared backend, owner merge/apply still required.                          |
+| Search preparation deadline and prerequisite errors | [HyperDX draft #41](https://github.com/GoHighLevel/hyperdx/pull/41), source `36e043e6`; focused checks passed, image/live verification pending. Verify public UI, MCP and API independently. |
+| Search-oriented projection or dedicated table       | Conditional investigation only if measured pruning remains inadequate. No speculative duplicate storage or dual-write change.                                                                |
 
 The application image and Helm release do not execute this operation. Keep
 disposable executors and raw diagnostic evidence in the project's Git-ignored
