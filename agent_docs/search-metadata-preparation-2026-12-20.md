@@ -99,3 +99,70 @@ Indexing and provider-corpus differences remain independent concerns.
 
 Rollback is a normal source revert and rebuild of the previous reviewed image;
 this change contains no schema migration or persisted-data transformation.
+
+## Published candidate checkpoint — 20 December 2026
+
+The initial PR verification and pending items above describe the source-review
+checkpoint. The following evidence advances the image-build status only; it does
+not establish deployment or completion of the browser/provider acceptance
+checks.
+
+[Staging Jenkins build 1](https://jenkins.platform.stg.msgsndr.net/job/staging/job/platform/job/hyperdx-search-metadata-36e043e6/1/)
+finished successfully at **14:08:35 IST on 20 December 2026**. It built the
+exact source commit `36e043e6e57ab7e5293d3c79c501512d4d7d558c` from
+[draft application PR 41](https://github.com/GoHighLevel/hyperdx/pull/41).
+
+- Published tag: `2.38.0-custom.84-search-metadata-36e043e6`.
+- Digest:
+  `sha256:827672cec2494ebbdd143e0cfaa6322e459d5a2c16e73c1262b222bef9cfa888`,
+  independently checked through the registry by the release coordinator.
+- Three compiled-image smoke checks passed for asset HTTP 200 responses and the
+  lazy guide; literal-IP and ordered-search guards and source revision; ngram
+  handling, closed-client dispatch prevention, source execution budgets,
+  overflow rejection and stalled-metadata deadlines.
+- The pipeline checked runtime user `node`, platform `linux/amd64` and the
+  absence of SQL migration files from the image.
+
+These are compiled-image checks, not authenticated browser interaction or a
+production search benchmark. Browser/live screenshots, GCP result parity,
+production index execution and server-side cancellation remain unverified. The
+production registry mirror and draft Helm companion are recorded below. These
+three Jenkins smoke checks are additional to the 241 local source tests above.
+No source change or new test was added for this evidence update.
+
+The PR's **Code Quality Gates** check failed at `hardcoded_api_keys`; **Orca
+Security - Secrets** passed and **Sonarqube Code Scan** was queued at this
+checkpoint. The exact scanner findings have not been established as pre-existing
+or resolved. The successful image build does not override that failed check.
+
+### Pipeline preparation correction
+
+The first one-off preparation helper removed smoke assertions and attempted to
+query the image digest before publication. Review caught both issues before
+pipeline execution. The corrected preparation copied the working pipeline
+exactly except for its four intended inputs. The failed helper remains preserved
+in ignored task evidence. The successful build above used the corrected
+pipeline; no weakened assertion is counted as verification.
+
+### Production registry mirror
+
+[Production mirror build 1](https://jenkins.platform.prd.msgsndr.net/job/production/job/platform/job/hyperdx-search-metadata-prod-mirror-36e043e6/1/)
+finished successfully at **14:10:31 IST on 20 December 2026**. The destination
+is `gcr.io/highlevel-backend/hyperdx:2.38.0-custom.84-search-metadata-36e043e6`.
+The release coordinator independently verified the destination through
+`gcloud container images describe`: its digest is the same
+`sha256:827672cec2494ebbdd143e0cfaa6322e459d5a2c16e73c1262b222bef9cfa888`. This
+mirrors the already-built image without rebuilding or deploying it. The
+executable source remains commit `36e043e6e57ab7e5293d3c79c501512d4d7d558c`;
+this later evidence update changes documentation only.
+
+### Draft Helm companion
+
+[Helm PR 1835](https://github.com/GoHighLevel/platform-infra-helm-charts/pull/1835)
+targets `main` at commit `617bb046`. Its only configuration change is the
+production image-tag line pointing to the verified `custom.84` image above. Helm
+lint and template checks passed. The release coordinator independently compared
+the rendered objects and found only the application image changed. The PR
+remains draft; neither the source nor chart is merged or deployed by this
+checkpoint. Browser, GCP parity and production indexing execution remain
+unverified.
