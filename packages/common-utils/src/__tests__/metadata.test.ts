@@ -568,24 +568,30 @@ describe('Metadata', () => {
         ]);
       });
 
-      it('requires the substring-index contract on every view branch', async () => {
-        const literal = {
-          ...textIndex,
-          name: 'literal',
-          expression: 'lowerUTF8(raw_log)',
-          typeFull: 'text(tokenizer = ngrams(4))',
-        };
-        mockView([literal], columns, columns, [literal]);
-        expect(await metadata.getSkipIndices(options)).toEqual([
-          { ...literal, inheritedFromView: true },
-        ]);
-        const separate = new Metadata(
-          mockClickhouseClient,
-          new MetadataCache(),
-        );
-        mockView([textIndex], columns, columns, [literal]);
-        expect(await separate.getSkipIndices(options)).toEqual([]);
-      });
+      it.each([
+        'text(tokenizer = ngrams(4))',
+        'text(tokenizer = sparseGrams(3, 5, 4))',
+      ])(
+        'requires the substring-index contract on every view branch: %s',
+        async typeFull => {
+          const literal = {
+            ...textIndex,
+            name: 'literal',
+            expression: 'lowerUTF8(raw_log)',
+            typeFull,
+          };
+          mockView([literal], columns, columns, [literal]);
+          expect(await metadata.getSkipIndices(options)).toEqual([
+            { ...literal, inheritedFromView: true },
+          ]);
+          const separate = new Metadata(
+            mockClickhouseClient,
+            new MetadataCache(),
+          );
+          mockView([textIndex], columns, columns, [literal]);
+          expect(await separate.getSkipIndices(options)).toEqual([]);
+        },
+      );
 
       it.each(
         [
@@ -666,10 +672,29 @@ describe('Metadata', () => {
         expect(mockClickhouseClient.query).toHaveBeenCalledTimes(calls);
       });
 
-      it.each([UseTextIndex.Auto, UseTextIndex.Enabled])(
-        'preserves lowercase token, phrase, negation and wildcard searches in %s mode',
-        async mode => {
-          mockView();
+      it.each([
+        [UseTextIndex.Auto, 'word-only'],
+        [UseTextIndex.Enabled, 'word-only'],
+        [UseTextIndex.Auto, 'sparse-first'],
+        [UseTextIndex.Enabled, 'sparse-first'],
+        [UseTextIndex.Auto, 'word-first'],
+        [UseTextIndex.Enabled, 'word-first'],
+      ] as const)(
+        'preserves lowercase token, phrase, negation and wildcard searches in %s mode / %s',
+        async (mode, order) => {
+          const sparseIndex = {
+            ...textIndex,
+            name: 'sparse',
+            expression: 'lowerUTF8(raw_log)',
+            typeFull: 'text(tokenizer = sparseGrams(3, 5, 4))',
+          };
+          const indexes =
+            order === 'word-only'
+              ? [textIndex]
+              : order === 'sparse-first'
+                ? [sparseIndex, textIndex]
+                : [textIndex, sparseIndex];
+          mockView(indexes, columns, columns, indexes);
           jest.spyOn(metadata, 'getSetting').mockResolvedValue('1');
           const serializer = new CustomSchemaSQLSerializerV2({
             metadata,
@@ -702,6 +727,9 @@ describe('Metadata', () => {
           ).build();
           expect(wildcard).toContain("LIKE lower('MiXeD%')");
           expect(wildcard).not.toContain('hasAllTokens');
+          expect(
+            await new SearchQueryBuilder('"/snapshots"', serializer).build(),
+          ).toBe("((hasAllTokens(lower(raw_log), lower('/snapshots'))))");
         },
       );
 

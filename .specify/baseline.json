@@ -34,6 +34,14 @@
   "task_updates": [
     {
       "date": "2026-12-20",
+      "base_revision": "a9998b33684053ce0fe3fe104eb4e60768378e08",
+      "approved_scope": "Owner selected implementation of the successful sparse-index trial. Add narrow literal-IP and all-branch view recognition for sparseGrams(3,5,4), preserve existing behavior, prepare reviewed additive SQL and paired HyperDX-stg/production-Helm-main PRs. Owner merges precede deployment; live indexing requires the documented measured canary gates. This task update supersedes earlier draft-only indexing planning but does not authorize bulk backfill or destructive rollback.",
+      "implemented": "Pending; current report verifies only the isolated one-minute trial.",
+      "verification": "Require existing regression checks, generated SQL against the retained real cohort, image checks and later production acceptance. No 30-day success claimed.",
+      "document": "agent_docs/search-sparse-index-rollout-2026-12-20.md"
+    },
+    {
+      "date": "2026-12-20",
       "base_revision": "d3062cc3fddfc3672212e630721316e662ac0277",
       "approved_scope": "Prepare a draft application PR against stg for bounded and cancellable UI search metadata preparation and required prerequisite error propagation, preserving existing controls and independent concurrent searches. Image publication, deployment and production indexing are separate work.",
       "implemented": "Request-owned metadata clients and cache scopes; cancellation and deadline before SQL rendering; cancelled-cache publication guards; existing results loading/error state receives required table-metadata preparation status.",

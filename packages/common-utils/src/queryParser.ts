@@ -1687,8 +1687,10 @@ export class CustomSchemaSQLSerializerV2 extends SQLSerializer {
               index.type === 'text' &&
               normalizeChExpression(index.expression) ===
                 normalizeChExpression(expression) &&
-              index.typeFull.replace(/[\s']+/g, '') ===
+              [
                 'text(tokenizer=ngrams(4))',
+                'text(tokenizer=sparseGrams(3,5,4))',
+              ].includes(index.typeFull.replace(/[\s']+/g, '')),
           )
         ) {
           return SqlString.format(
@@ -2032,6 +2034,8 @@ export class CustomSchemaSQLSerializerV2 extends SQLSerializer {
     const idx = skipIndices.find(
       idx =>
         idx.type === 'text' &&
+        // Sparse grams serve literal LIKE searches, not word-token matching.
+        parseTokenizerFromTextIndex(idx)?.type !== 'sparseGrams' &&
         this.indexCoversColumn(idx.expression, columnExpression),
     );
 
