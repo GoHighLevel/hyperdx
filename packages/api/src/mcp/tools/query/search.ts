@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { SEARCH_TIMEOUT_SECONDS } from '@/config';
 import type { ToolRegistrar } from '@/mcp/tools/types';
 import { mcpUserError } from '@/mcp/utils/errors';
 import logger from '@/utils/logger';
@@ -79,12 +80,18 @@ export function registerSearch({ context, registerTool }: ToolRegistrar) {
         "Map attributes use bracket syntax: SpanAttributes['http.method'].",
       inputSchema: searchSchema,
     },
-    async input => {
+    async (input, extra) => {
       const timeRange = parseTimeRange(input.startTime, input.endTime);
       if ('error' in timeRange) {
         return mcpUserError(timeRange.error);
       }
       const { startDate, endDate } = timeRange;
+      const signals = [
+        context.abortSignal,
+        extra?.signal,
+        AbortSignal.timeout(SEARCH_TIMEOUT_SECONDS * 1000 + 2000),
+      ].filter((signal): signal is AbortSignal => signal != null);
+      const abortSignal = AbortSignal.any(signals);
 
       const tile = buildTile('MCP Search', 24, 6, {
         displayType: 'search' as const,
@@ -101,6 +108,7 @@ export function registerSearch({ context, registerTool }: ToolRegistrar) {
         endDate,
         {
           maxResults: input.maxResults,
+          abortSignal,
         },
       );
 
@@ -140,9 +148,11 @@ export function registerSearch({ context, registerTool }: ToolRegistrar) {
           {
             where: input.where,
             whereLanguage: input.whereLanguage,
+            abortSignal,
           },
         );
       } catch (err) {
+        abortSignal.throwIfAborted();
         // Denoise is a post-processing enhancement — a failure here must
         // never discard the already-successful search result.
         logger.warn(
@@ -179,6 +189,7 @@ export function registerSearch({ context, registerTool }: ToolRegistrar) {
       }
 
       // Replace rows in the result with denoised rows and add metadata.
+      abortSignal.throwIfAborted();
       // Always emit a `denoised` block when denoise=true so callers can
       // distinguish "no noisy patterns" from "denoise was not requested".
       const denoisedResult = {

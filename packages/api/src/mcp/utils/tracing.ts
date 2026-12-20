@@ -1,6 +1,10 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
-import type { McpContext, ToolResult } from '@/mcp/tools/types';
+import type {
+  McpContext,
+  ToolRequestContext,
+  ToolResult,
+} from '@/mcp/tools/types';
 import type { McpErrorCategory, McpErrorResult } from '@/mcp/utils/errors';
 import { getErrorCategory } from '@/mcp/utils/errors';
 import {
@@ -51,15 +55,14 @@ function toStatusMessage(
  * Creates a span for each tool invocation and logs start/end with duration.
  *
  * The returned function signature is a strict subset of the SDK's
- * `ToolCallback`: it accepts `(args, _extra?)` and returns
- * `Promise<CallToolResult>`. The extra parameter is accepted but unused.
+ * `ToolCallback`. Forward request context so cancellation reaches tool handlers.
  */
 export function withToolTracing<TArgs>(
   toolName: string,
   context: McpContext,
-  handler: (args: TArgs) => Promise<ToolResult>,
-): (args: TArgs, _extra?: unknown) => Promise<CallToolResult> {
-  return async (args: TArgs) => {
+  handler: (args: TArgs, extra?: ToolRequestContext) => Promise<ToolResult>,
+): (args: TArgs, extra?: ToolRequestContext) => Promise<CallToolResult> {
+  return async (args: TArgs, extra?: ToolRequestContext) => {
     const { name: clientName, version: clientVersion } =
       context.mcpClient ?? {};
     const logContext = {
@@ -87,7 +90,7 @@ export function withToolTracing<TArgs>(
         logger.info(logContext, `MCP tool invoked: ${toolName}`);
 
         try {
-          const result = await handler(args);
+          const result = await (extra ? handler(args, extra) : handler(args));
           const durationMs = Date.now() - startTime;
 
           if (result.isError) {

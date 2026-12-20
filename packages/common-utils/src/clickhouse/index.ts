@@ -426,6 +426,8 @@ export type ClickhouseClientOptions = {
   username?: string;
   password?: string;
   queryTimeout?: number;
+  /** Own in-flight metadata reads when the client can be closed on cancellation. */
+  isolateMetadataRequests?: boolean;
   /** Application name, used as the client's HTTP user-agent header */
   application?: string;
   /** Defines how long the client will wait for a response from the ClickHouse server before aborting the request, in milliseconds */
@@ -435,6 +437,8 @@ export type ClickhouseClientOptions = {
 };
 
 export abstract class BaseClickhouseClient {
+  readonly isolateMetadataRequests: boolean;
+  private closed = false;
   protected readonly host?: string;
   protected readonly username?: string;
   protected readonly password?: string;
@@ -455,6 +459,7 @@ export abstract class BaseClickhouseClient {
     username,
     password,
     queryTimeout,
+    isolateMetadataRequests = false,
     application,
     requestTimeout,
     customLogger,
@@ -463,6 +468,7 @@ export abstract class BaseClickhouseClient {
     this.username = username;
     this.password = password;
     this.queryTimeout = queryTimeout;
+    this.isolateMetadataRequests = isolateMetadataRequests;
     this.maxRowReadOnly = false;
     this.application = application;
     this.customLogger = customLogger;
@@ -481,6 +487,9 @@ export abstract class BaseClickhouseClient {
   }
 
   protected getClient(): WebClickHouseClient | NodeClickHouseClient {
+    if (this.closed) {
+      throw new Error('ClickHouse client is closed');
+    }
     if (!this.client) {
       throw new Error(
         'ClickHouse client not initialized. Child classes must initialize the client.',
@@ -490,6 +499,7 @@ export abstract class BaseClickhouseClient {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
     await this.client?.close();
   }
 

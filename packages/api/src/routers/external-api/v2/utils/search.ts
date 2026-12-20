@@ -6,6 +6,7 @@ import {
 } from '@hyperdx/common-utils/dist/core/utils';
 import type {
   ChartConfigWithDateRange,
+  QuerySettings,
   TSource,
 } from '@hyperdx/common-utils/dist/types';
 import {
@@ -15,9 +16,102 @@ import {
 } from '@hyperdx/common-utils/dist/types';
 
 import { ClickhouseClient } from '@/clickhouse';
+import { SEARCH_TIMEOUT_SECONDS } from '@/config';
 import { getConnectionById } from '@/controllers/connection';
 import { getSource } from '@/controllers/sources';
+import logger from '@/utils/logger';
 import type { ExternalDashboardSearchRequestConfig } from '@/utils/zod';
+
+export function getSearchTimeoutSeconds(querySettings?: QuerySettings) {
+  const sourceSeconds = Number(
+    querySettings?.find(s => s.setting === 'max_execution_time')?.value,
+  );
+  return Number.isFinite(sourceSeconds) && sourceSeconds > 0
+    ? Math.min(sourceSeconds, SEARCH_TIMEOUT_SECONDS)
+    : SEARCH_TIMEOUT_SECONDS;
+}
+
+/** Bound rendering, metadata reads and execution; never return a timed-out scan as empty. */
+export async function runSearchQuery(
+  client: ClickhouseClient,
+  input: Parameters<ClickhouseClient['queryChartConfig']>[0],
+) {
+  const timeoutSeconds = getSearchTimeoutSeconds(input.querySettings);
+  if (
+    input.querySettings?.some(
+      s =>
+        /^(read|group_by|sort|result|timeout|set|join|transfer|distinct)_overflow_mode(_leaf)?$/.test(
+          s.setting,
+        ) && s.value !== 'throw',
+    )
+  ) {
+    await client.close();
+    throw new Error(
+      'Search requires throwing overflow modes to avoid presenting an incomplete scan as complete. Review the source query settings.',
+    );
+  }
+  const controller = new AbortController();
+  const signal = input.opts?.abort_signal
+    ? AbortSignal.any([controller.signal, input.opts.abort_signal])
+    : controller.signal;
+  const deadline = setTimeout(
+    () =>
+      controller.abort(
+        new Error(`Search exceeded its ${timeoutSeconds}s execution budget`),
+      ),
+    timeoutSeconds * 1000 + 2000,
+  );
+  deadline.unref();
+  let closing: Promise<void> | undefined;
+  const closeClient = () => {
+    closing ??= client.close().catch(err => {
+      logger.warn({ err }, 'Unable to close search ClickHouse client');
+    });
+    return closing;
+  };
+  let rejectAbort: (reason: unknown) => void;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    rejectAbort = reject;
+  });
+  const cancel = () => {
+    rejectAbort(signal.reason);
+    void closeClient();
+  };
+  signal.addEventListener('abort', cancel, { once: true });
+  const querySettings = [...(input.querySettings ?? [])];
+  const executionSetting = querySettings.findIndex(
+    s => s.setting === 'max_execution_time',
+  );
+  const setting = {
+    setting: 'max_execution_time',
+    value: String(timeoutSeconds),
+  };
+  if (executionSetting >= 0) querySettings[executionSetting] = setting;
+  else querySettings.push(setting);
+  try {
+    signal.throwIfAborted();
+    const execution = client.queryChartConfig({
+      ...input,
+      querySettings,
+      opts: {
+        ...input.opts,
+        abort_signal: signal,
+        clickhouse_settings: {
+          ...input.opts?.clickhouse_settings,
+          max_execution_time: timeoutSeconds,
+          timeout_overflow_mode: 'throw',
+        },
+      },
+    });
+    const result = await Promise.race([execution, aborted]);
+    signal.throwIfAborted();
+    return result;
+  } finally {
+    clearTimeout(deadline);
+    signal.removeEventListener('abort', cancel);
+    void closeClient();
+  }
+}
 
 export type SearchErrorCode = 'SOURCE_NOT_FOUND' | 'CONNECTION_NOT_FOUND';
 
@@ -85,6 +179,7 @@ export async function runSearchConfig({
   endDate,
   maxResults,
   offset,
+  abortSignal,
 }: {
   teamId: string;
   config: ExternalDashboardSearchRequestConfig;
@@ -92,6 +187,7 @@ export async function runSearchConfig({
   endDate: Date;
   maxResults: number;
   offset: number;
+  abortSignal?: AbortSignal;
 }): Promise<SearchResults | SearchError> {
   const source = await getSource(teamId, config.sourceId);
   if (!source) {
@@ -115,22 +211,15 @@ export async function runSearchConfig({
     };
   }
 
-  // Set client-side HTTP timeout slightly above the source's max_execution_time
-  // so CH can return a clean error first. value=0 means no server limit.
-  const maxExecSetting = source.querySettings?.find(
-    s => s.setting === 'max_execution_time',
-  );
-  const maxExecSeconds = maxExecSetting ? Number(maxExecSetting.value) : NaN;
   const requestTimeout =
-    maxExecSeconds > 0 && isFinite(maxExecSeconds)
-      ? maxExecSeconds * 1000 + 2_000
-      : undefined;
+    getSearchTimeoutSeconds(source.querySettings) * 1000 + 2000;
 
   const clickhouseClient = new ClickhouseClient({
     host: connection.host,
     username: connection.username,
     password: connection.password,
-    ...(requestTimeout != null ? { requestTimeout } : {}),
+    requestTimeout,
+    isolateMetadataRequests: true,
   });
 
   const searchBase = buildSearchChartConfig(source, {
@@ -149,10 +238,11 @@ export async function runSearchConfig({
   } as ChartConfigWithDateRange;
 
   const metadata = getMetadata(clickhouseClient);
-  const result = await clickhouseClient.queryChartConfig({
+  const result = await runSearchQuery(clickhouseClient, {
     config: chartConfig,
     metadata,
     querySettings: source.querySettings,
+    opts: { abort_signal: abortSignal },
   });
 
   if (

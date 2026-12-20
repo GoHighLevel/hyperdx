@@ -24,7 +24,7 @@ export function createRegisterTool(
     const requiresAdmin =
       config.annotations?.readOnlyHint !== true ||
       name === 'clickstack_get_webhook';
-    const authorizedHandler: typeof handler = async args => {
+    const authorizedHandler: typeof handler = async (args, extra) => {
       if (requiresAdmin && context.role !== 'admin') {
         return {
           isError: true,
@@ -36,7 +36,7 @@ export function createRegisterTool(
           ],
         };
       }
-      return handler(args);
+      return handler(args, extra);
     };
     // Wrap with tracing, then register.  The explicit InputArgs generic
     // binds the SDK's own type parameter to AnyZodObject so TypeScript

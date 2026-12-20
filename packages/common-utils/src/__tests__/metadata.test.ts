@@ -69,6 +69,30 @@ describe('MetadataCache', () => {
     jest.clearAllMocks();
   });
 
+  it('isolates cancelled in-flight reads while sharing completed metadata', async () => {
+    metadataCache.set('ready', 'known');
+    const first = metadataCache.fork();
+    const second = metadataCache.fork();
+    expect(second.get('ready')).toBe('known');
+    let cancelFirst: (error: Error) => void;
+    const abandoned = first.getOrFetch(
+      'pending',
+      () =>
+        new Promise((_resolve, reject) => {
+          cancelFirst = reject;
+        }),
+    );
+    const rejected = expect(abandoned).rejects.toThrow('cancelled');
+    const independent = second.getOrFetch(
+      'pending',
+      async () => 'completed independently',
+    );
+    cancelFirst!(new Error('cancelled'));
+    await rejected;
+    expect(await independent).toBe('completed independently');
+    expect(metadataCache.get('pending')).toBe('completed independently');
+  });
+
   describe('getOrFetch', () => {
     it('should return cached value if it exists', async () => {
       const key = 'test-key';
@@ -478,6 +502,7 @@ describe('Metadata', () => {
         secondIndices = [textIndex],
         viewColumns = columns,
         secondColumns = columns,
+        firstIndices = [textIndex],
       ) {
         (mockClickhouseClient.query as jest.Mock).mockImplementation(
           async ({ query, query_params }) => {
@@ -495,7 +520,7 @@ describe('Metadata', () => {
                 : [{ engine: 'MergeTree' }];
             } else if (query.includes('system.data_skipping_indices')) {
               data = values.includes('a')
-                ? [textIndex]
+                ? firstIndices
                 : values.includes('b')
                   ? secondIndices
                   : [];
@@ -516,6 +541,25 @@ describe('Metadata', () => {
         expect(await metadata.getSkipIndices(options)).toEqual([
           { ...textIndex, inheritedFromView: true },
         ]);
+      });
+
+      it('requires the substring-index contract on every view branch', async () => {
+        const literal = {
+          ...textIndex,
+          name: 'literal',
+          expression: 'lowerUTF8(raw_log)',
+          typeFull: 'text(tokenizer = ngrams(4))',
+        };
+        mockView([literal], columns, columns, [literal]);
+        expect(await metadata.getSkipIndices(options)).toEqual([
+          { ...literal, inheritedFromView: true },
+        ]);
+        const separate = new Metadata(
+          mockClickhouseClient,
+          new MetadataCache(),
+        );
+        mockView([textIndex], columns, columns, [literal]);
+        expect(await separate.getSkipIndices(options)).toEqual([]);
       });
 
       it.each(

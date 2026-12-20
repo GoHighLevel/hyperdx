@@ -29,6 +29,10 @@ import {
   convertToInternalTileConfig,
   isConfigTile,
 } from '@/routers/external-api/v2/utils/dashboards';
+import {
+  getSearchTimeoutSeconds,
+  runSearchQuery,
+} from '@/routers/external-api/v2/utils/search';
 import { trimToolResponse } from '@/utils/trimToolResponse';
 import type { ExternalDashboardTileWithId } from '@/utils/zod';
 import { externalDashboardTileSchemaWithId } from '@/utils/zod';
@@ -482,14 +486,17 @@ export async function runConfigTile(
       );
     }
 
+    const isSearch = builderConfig.displayType === DisplayType.Search;
     const clickhouseClient = new ClickhouseClient({
       host: connection.host,
       username: connection.username,
       password: connection.password,
-      requestTimeout: MCP_REQUEST_TIMEOUT,
+      requestTimeout: isSearch
+        ? getSearchTimeoutSeconds(source.querySettings) * 1000 + 2000
+        : MCP_REQUEST_TIMEOUT,
+      isolateMetadataRequests: isSearch,
     });
 
-    const isSearch = builderConfig.displayType === DisplayType.Search;
     const isMetricSource = source.kind === SourceKind.Metric;
     const defaultTableSelect =
       'defaultTableSelectExpression' in source
@@ -588,7 +595,7 @@ export async function runConfigTile(
 
     const metadata = getMetadata(clickhouseClient);
     try {
-      const result = await clickhouseClient.queryChartConfig({
+      const queryInput = {
         config: renderConfig,
         metadata,
         querySettings: source.querySettings,
@@ -596,7 +603,10 @@ export async function runConfigTile(
           clickhouse_settings: MCP_CLICKHOUSE_SETTINGS,
           abort_signal: options?.abortSignal,
         },
-      });
+      };
+      const result = isSearch
+        ? await runSearchQuery(clickhouseClient, queryInput)
+        : await clickhouseClient.queryChartConfig(queryInput);
       return formatQueryResult(result);
     } catch (e) {
       return clickHouseErrorResult(e);
