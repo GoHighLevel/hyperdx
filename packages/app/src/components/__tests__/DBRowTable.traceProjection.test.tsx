@@ -1,9 +1,14 @@
 import { SourceKind } from '@hyperdx/common-utils/dist/types';
 import { renderHook } from '@testing-library/react';
 
-import { useConfigWithAdditionalSelect } from '@/components/DBRowTable';
+import {
+  useConfigWithAdditionalSelect,
+  useConfigWithAdditionalSelectResult,
+} from '@/components/DBRowTable';
 
 let mockKind = SourceKind.Log;
+let mockMetadataError: Error | null = null;
+let mockMetadataPending = false;
 jest.mock('@/source', () => ({
   ...jest.requireActual('@/source'),
   useSource: () => ({
@@ -21,7 +26,13 @@ jest.mock('../LogSummaryDemo/useSummaryFields', () => ({
 }));
 jest.mock('@/hooks/useMetadata', () => ({
   useTableMetadata: () => ({
-    data: { primary_key: 'EventDate, EventTime', partition_key: 'EventDate' },
+    data:
+      mockMetadataError || mockMetadataPending
+        ? undefined
+        : { primary_key: 'EventDate, EventTime', partition_key: 'EventDate' },
+    error: mockMetadataError,
+    isPending: mockMetadataPending,
+    isSuccess: !mockMetadataError && !mockMetadataPending,
   }),
   useColumns: () => ({
     data: [
@@ -40,6 +51,34 @@ const config = {
   timestampValueExpression: 'EventDate, EventTime',
   dateRange: [new Date(0), new Date(1000)] as [Date, Date],
 };
+
+afterEach(() => {
+  mockMetadataError = null;
+  mockMetadataPending = false;
+});
+
+it('keeps prerequisite failures distinct from an empty search', () => {
+  mockMetadataError = new Error('Table metadata unavailable');
+  const { result } = renderHook(() =>
+    useConfigWithAdditionalSelectResult(config, 'logs'),
+  );
+  expect(result.current.data).toBeUndefined();
+  expect(result.current.error).toBe(mockMetadataError);
+  expect(result.current.isPending).toBe(false);
+});
+
+it('exposes pending prerequisites until row configuration can be prepared', () => {
+  mockMetadataPending = true;
+  const { result, rerender } = renderHook(() =>
+    useConfigWithAdditionalSelectResult(config, 'logs'),
+  );
+  expect(result.current.isPending).toBe(true);
+  expect(result.current.data).toBeUndefined();
+  mockMetadataPending = false;
+  rerender();
+  expect(result.current.isPending).toBe(false);
+  expect(result.current.data?.select).toContain('__hdx_timestamp');
+});
 
 it('fetches configured trace and precise timestamps without requiring a selected Trace ID chip', () => {
   mockKind = SourceKind.Log;

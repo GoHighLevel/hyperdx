@@ -209,20 +209,24 @@ const renderJsonStringSubcolumn = (
 export class MetadataCache {
   private cache = new Map<string, any>();
   private pendingQueries = new Map<string, Promise<any>>();
+  private abortSignal?: AbortSignal;
 
   /** Share completed values, but never another request's cancellable reads. */
-  fork(): MetadataCache {
+  fork(abortSignal?: AbortSignal): MetadataCache {
     const requestCache = new MetadataCache();
     requestCache.cache = this.cache;
+    requestCache.abortSignal = abortSignal;
     return requestCache;
   }
 
   // this should be getOrUpdate... or just query to follow react query
   get<T>(key: string): T | undefined {
+    this.abortSignal?.throwIfAborted();
     return this.cache.get(key);
   }
 
   async getOrFetch<T>(key: string, query: () => Promise<T>): Promise<T> {
+    this.abortSignal?.throwIfAborted();
     // Check if value exists in cache
     const cachedValue: T | undefined = this.cache.get(key);
     if (cachedValue != null) {
@@ -242,6 +246,7 @@ export class MetadataCache {
 
     try {
       const result = await queryPromise;
+      this.abortSignal?.throwIfAborted();
       this.cache.set(key, result);
       return result;
     } finally {
@@ -251,6 +256,7 @@ export class MetadataCache {
   }
 
   set<T>(key: string, value: T) {
+    this.abortSignal?.throwIfAborted();
     return this.cache.set(key, value);
   }
 
@@ -334,6 +340,14 @@ export class Metadata {
 
   getClickHouseSettings(): ClickHouseSettings {
     return this.cache.get<ClickHouseSettings>('clickhouse-settings') ?? {};
+  }
+
+  /** Keep completed metadata, but own the cancellable reads for this operation. */
+  withClient(
+    client: BaseClickhouseClient,
+    abortSignal = client.abortSignal,
+  ): Metadata {
+    return new Metadata(client, this.cache.fork(abortSignal));
   }
 
   setClickHouseSettings(settings: ClickHouseSettings) {
@@ -3476,12 +3490,15 @@ const requestCaches = new WeakMap<BaseClickhouseClient, MetadataCache>();
 // TODO: better to init the Metadata object on the client side
 // also the client should be able to choose the cache strategy
 export const getMetadata = (clickhouseClient: BaseClickhouseClient) => {
-  if (!clickhouseClient.isolateMetadataRequests) {
+  if (
+    !clickhouseClient.isolateMetadataRequests &&
+    !clickhouseClient.abortSignal
+  ) {
     return new Metadata(clickhouseClient, __LOCAL_CACHE__);
   }
   let cache = requestCaches.get(clickhouseClient);
   if (!cache) {
-    cache = __LOCAL_CACHE__.fork();
+    cache = __LOCAL_CACHE__.fork(clickhouseClient.abortSignal);
     requestCaches.set(clickhouseClient, cache);
   }
   return new Metadata(clickhouseClient, cache);

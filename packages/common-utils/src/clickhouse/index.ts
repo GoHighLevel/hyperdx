@@ -428,6 +428,8 @@ export type ClickhouseClientOptions = {
   queryTimeout?: number;
   /** Own in-flight metadata reads when the client can be closed on cancellation. */
   isolateMetadataRequests?: boolean;
+  /** Cancellation shared by all reads owned by one request, including metadata. */
+  abortSignal?: AbortSignal;
   /** Application name, used as the client's HTTP user-agent header */
   application?: string;
   /** Defines how long the client will wait for a response from the ClickHouse server before aborting the request, in milliseconds */
@@ -439,6 +441,7 @@ export type ClickhouseClientOptions = {
 export abstract class BaseClickhouseClient {
   readonly isolateMetadataRequests: boolean;
   private closed = false;
+  readonly abortSignal?: AbortSignal;
   protected readonly host?: string;
   protected readonly username?: string;
   protected readonly password?: string;
@@ -460,6 +463,7 @@ export abstract class BaseClickhouseClient {
     password,
     queryTimeout,
     isolateMetadataRequests = false,
+    abortSignal,
     application,
     requestTimeout,
     customLogger,
@@ -469,6 +473,7 @@ export abstract class BaseClickhouseClient {
     this.password = password;
     this.queryTimeout = queryTimeout;
     this.isolateMetadataRequests = isolateMetadataRequests;
+    this.abortSignal = abortSignal;
     this.maxRowReadOnly = false;
     this.application = application;
     this.customLogger = customLogger;
@@ -606,6 +611,14 @@ export abstract class BaseClickhouseClient {
   async query<Format extends DataFormat>(
     props: QueryInputs<Format>,
   ): Promise<BaseResultSet<ReadableStream, Format>> {
+    if (this.abortSignal) {
+      props = {
+        ...props,
+        abort_signal: props.abort_signal
+          ? AbortSignal.any([this.abortSignal, props.abort_signal])
+          : this.abortSignal,
+      };
+    }
     let attempts = 0;
     let retriedWithoutCache = false;
     let request = props;

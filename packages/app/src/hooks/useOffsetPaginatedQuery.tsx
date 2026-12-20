@@ -40,6 +40,7 @@ import { MAX_TABLE_ROWS } from '@/HDXMultiSeriesTableChart';
 import { useLastSuccessfulQueryTime } from '@/hooks/useLastSuccessfulQueryTime';
 import { useMetadataWithSettings } from '@/hooks/useMetadata';
 import { useMVOptimizationExplanation } from '@/hooks/useMVOptimizationExplanation';
+import { withMetadataRequest } from '@/metadata';
 import { useSource } from '@/source';
 import {
   generateTimeWindowsAscending,
@@ -200,7 +201,6 @@ const queryFn: QueryFunction<TQueryFnData, TQueryKey, TPageParam> = async ({
     (!hasPreviousQueries || pageParam.offset > 0 || pageParam.windowIndex > 0);
 
   const queryTimeout = queryKey[2];
-  const clickhouseClient = getClickhouseClient({ queryTimeout });
 
   const rawConfig = queryKey[1];
   const config = optimizedConfig ?? rawConfig;
@@ -232,31 +232,48 @@ const queryFn: QueryFunction<TQueryFnData, TQueryKey, TPageParam> = async ({
       }
     : config;
 
-  const query = await renderChartConfig(
-    windowedConfig,
-    metadata,
-    source?.querySettings,
-  );
-
   // Create abort signal from timeout if provided
   const abortController = new AbortController();
   const cancel = () => abortController.abort(signal.reason);
   signal.addEventListener('abort', cancel, { once: true });
   if (signal.aborted) cancel();
   const deadline = queryTimeout
-    ? setTimeout(() => abortController.abort(), queryTimeout * 1000)
+    ? setTimeout(
+        () => abortController.abort(new Error('Search query timed out')),
+        queryTimeout * 1000,
+      )
     : undefined;
+  const clickhouseClient = getClickhouseClient({
+    queryTimeout,
+    abortSignal: abortController.signal,
+    isolateMetadataRequests: true,
+  });
 
   try {
+    abortController.signal.throwIfAborted();
+    const [query, existingMaxResultRowsSetting] = await withMetadataRequest(
+      metadata,
+      abortController.signal,
+      scopedMetadata =>
+        Promise.all([
+          renderChartConfig(
+            windowedConfig,
+            scopedMetadata,
+            source?.querySettings,
+          ),
+          isRawSqlChartConfig(config)
+            ? scopedMetadata.getSetting({
+                settingName: 'max_result_rows',
+                connectionId: config.connection,
+              })
+            : Promise.resolve(undefined),
+        ]),
+    );
+    abortController.signal.throwIfAborted();
     const clickHouseSettings: ClickHouseSettings = {};
     if (isRawSqlChartConfig(config)) {
       // Readonly = 2 means the query is readonly but can still specify query settings.
       clickHouseSettings.readonly = '2';
-
-      const existingMaxResultRowsSetting = await metadata.getSetting({
-        settingName: 'max_result_rows',
-        connectionId: config.connection,
-      });
 
       const maxResultRows =
         existingMaxResultRowsSetting != null &&
@@ -456,6 +473,9 @@ const queryFn: QueryFunction<TQueryFnData, TQueryKey, TPageParam> = async ({
   } finally {
     if (deadline !== undefined) clearTimeout(deadline);
     signal.removeEventListener('abort', cancel);
+    void clickhouseClient
+      .close()
+      .catch(error => console.warn('Unable to close search client', error));
   }
 };
 

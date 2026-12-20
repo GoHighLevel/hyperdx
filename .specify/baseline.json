@@ -30,5 +30,15 @@
       "sha256": "92af4c5f32874c34b3f7eb2cfe082b4a16a3b1b694c57bdbc87109bfa0adb7eb"
     }
   ],
-  "blocking_questions": []
+  "blocking_questions": [],
+  "task_updates": [
+    {
+      "date": "2026-12-20",
+      "base_revision": "d3062cc3fddfc3672212e630721316e662ac0277",
+      "approved_scope": "Prepare a draft application PR against stg for bounded and cancellable UI search metadata preparation and required prerequisite error propagation, preserving existing controls and independent concurrent searches. Image publication, deployment and production indexing are separate work.",
+      "implemented": "Request-owned metadata clients and cache scopes; cancellation and deadline before SQL rendering; cancelled-cache publication guards; existing results loading/error state receives required table-metadata preparation status.",
+      "verification": "Focused existing app/common suites and common-utils compilation pass. Full app typecheck has diagnostics in unchanged fixtures; no production or full-browser verification is claimed.",
+      "document": "agent_docs/search-metadata-preparation-2026-12-20.md"
+    }
+  ]
 }

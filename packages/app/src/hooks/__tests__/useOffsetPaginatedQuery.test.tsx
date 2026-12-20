@@ -28,6 +28,7 @@ jest.mock('@/clickhouse', () => ({
 
 // Mock the metadata module
 jest.mock('@/metadata', () => ({
+  ...jest.requireActual('@/metadata'),
   getMetadata: jest.fn(),
 }));
 
@@ -132,6 +133,7 @@ describe('useOffsetPaginatedQuery', () => {
 
     mockClickhouseClient = {
       query: jest.fn(() => Promise.resolve({ stream: () => mockStream })),
+      close: jest.fn().mockResolvedValue(undefined),
     };
 
     // Reset and set up the mock to return a fresh client each time
@@ -154,7 +156,53 @@ describe('useOffsetPaginatedQuery', () => {
     mockMetadata = {
       getSetting: jest.fn().mockResolvedValue(null),
     };
+    Object.assign(mockMetadata, { withClient: () => mockMetadata });
     jest.mocked(useMetadataWithSettings).mockReturnValue(mockMetadata as any);
+  });
+
+  it('does not dispatch rows after cancellation during metadata preparation', async () => {
+    let finish: (() => void) | undefined;
+    jest.mocked(renderChartConfig).mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          finish = () => resolve({ sql: 'SELECT 1', params: {} });
+        }),
+    );
+    const { unmount } = renderHook(
+      () => useOffsetPaginatedQuery(createMockChartConfig()),
+      { wrapper },
+    );
+    await waitFor(() => expect(finish).toBeDefined());
+    unmount();
+    await act(async () => {
+      finish?.();
+    });
+    expect(mockClickhouseClient.query).not.toHaveBeenCalled();
+    expect(mockClickhouseClient.close).toHaveBeenCalled();
+  });
+
+  it('includes stalled metadata preparation in the team deadline', async () => {
+    jest.useFakeTimers();
+    jest
+      .mocked(renderChartConfig)
+      .mockImplementation(() => new Promise(() => {}));
+    const { unmount } = renderHook(
+      () => useOffsetPaginatedQuery(createMockChartConfig()),
+      { wrapper },
+    );
+    try {
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(30_001);
+      });
+      expect(mockClickhouseClient.query).not.toHaveBeenCalled();
+      expect(
+        queryClient.getQueryCache().getAll()[0].state.fetchFailureReason,
+      ).toBeInstanceOf(Error);
+      expect(mockClickhouseClient.close).toHaveBeenCalled();
+    } finally {
+      unmount();
+      jest.useRealTimers();
+    }
   });
 
   it('streams historical rows before EOF even when a previous range is cached', async () => {
