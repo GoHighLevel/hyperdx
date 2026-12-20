@@ -112,8 +112,9 @@ pending-read cancellation, post-close dispatch and non-throwing sort overflow.
 No findings remained in the final focused source/migration review. Local fixtures
 are not production-scale evidence. Broad common-utils type checking still has
 the six pre-existing metadata-test diagnostics recorded by the earlier candidate;
-it is not reported as passing. Full frontend/image build and compiled-image
-checks remain unverified because of the build-access blocker below.
+it is not reported as passing. The frontend/image build and compiled-image checks
+subsequently passed through Jenkins on 20 December, as recorded below. Production
+search acceptance remains pending.
 
 The isolated rehearsal uses ClickHouse 26.6.8.7; production is 26.6.1.2759. Exact
 production-patch EXPLAIN and correctness checks remain an operator gate before
@@ -132,7 +133,7 @@ names. All eight before/after result cases matched. Literal reads were
 appeared on all eight branches. Raw fixture evidence remains ignored locally;
 no production log contents or credentials were captured in this report.
 
-## Image build blocker
+## Earlier Cloud Build blocker
 
 Committed application source is `3973bf93970265ea0424f21aa2a793f85a5bffcb`.
 The source archive contains 2,175 tracked files plus three disposable isolated
@@ -151,6 +152,46 @@ and no policy or IAM change was attempted. Publishing the verified image require
 an approved build runner with registry access, or sufficient local Docker space.
 The paired Helm draft retains the currently deployed image until the new artifact
 is built and checked. Do not merge it as a completed release candidate yet.
+
+## Jenkins image publication — 20 December 2026
+
+The owner authorized building and publishing through staging Jenkins.
+[Run #3](https://jenkins.platform.stg.msgsndr.net/job/staging/job/platform/job/hyperdx-search-reliability-5a7fb7b9/3/)
+succeeded at 11:35:33 IST using committed application source
+`5a7fb7b98d2138006185a6e9e2edce4d1ee5070e` and the existing pinned hardened Node
+base. The published artifact is:
+
+- Image: `gcr.io/highlevel-staging/hyperdx:2.38.0-custom.83-search-reliability-5a7fb7b9`
+- Digest: `sha256:b77054ff5aef97be4aaad4a9f6db5ffaef3a570225d60cfed53b0bea4618bbc0`
+- Source tar SHA-256: `caf8be86edc27e7f569f343f5aa04ddbea4b7e614cd30afcdf3ef838e955a380`
+- Build archive SHA-256, including disposable smoke helpers:
+  `35e988779ffa0aff01c6f095537a00da9818e68fc829c00095110f105f36da34`
+
+The full API/frontend production build passed. All three compiled-image smoke
+scripts passed: retained baseline behavior, literal-IP/ordered-read behavior,
+and the new ngram/closed-client/deadline/overflow checks. Checks also verified
+linux/amd64, the source-revision label, the non-root runtime user, frontend static
+JavaScript over HTTP 200, and exclusion of the one-time SQL directory. The pipeline
+compared the pushed registry digest with the local image; an independent GCP
+Artifact Registry lookup returned the same digest. Jenkins archives
+`published-image.json` and `local-image.json` as evidence.
+
+Run #1 completed image compilation in 6m9s but its non-root Jenkins shell wrapper
+could not start against root-owned durable-task files (exit -2). The corrected
+wrapper uses the agent UID for Jenkins bookkeeping and executes every smoke check
+as `node`. Run #2 correctly blocked publication on an erroneous exact-SQL smoke
+expectation: the builder adds an additional parenthesis pair. The three IPv4,
+IPv6 and negation expectations were corrected without changing their predicates
+or removing assertions. Archive comparison confirmed that only the disposable
+helper changed; application source was identical. Run #3 reused the build cache
+and completed verification/publication in 24 seconds. This is not a cold-build
+duration or the total recovery time.
+
+No deployment, merge, production-registry promotion, VPC-SC policy application,
+production SQL or historical backfill occurred. The existing production Helm
+draft still retains custom.82 pending production-registry promotion and its image
+pin update. Runtime smoke success does not establish 30-day search completeness,
+latency, browser behavior against production data or parity with GCP Logging.
 
 ## Pending production acceptance
 
