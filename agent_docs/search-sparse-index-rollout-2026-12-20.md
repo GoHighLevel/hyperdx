@@ -85,3 +85,46 @@ Raw query results remain private in ignored app-local evidence. The canonical
 index-options report and prior failed profiles remain preserved in the existing
 `search-index-rollout-20261220` worktree. No speculative projection, new search
 service, timeout increase or unrelated feature is part of this implementation.
+
+## Release candidate checkpoint
+
+Draft HyperDX [PR #42](https://github.com/GoHighLevel/hyperdx/pull/42) targets
+`stg`. The image source is commit
+`224e0c6c0b08e597048f052966b6a6007462c2d7`; later documentation updates do not
+change the built source. Its newly compiled predicates were executed through
+production HyperDX MCP against the retained isolated cohort: all three completed,
+returning exactly the benchmark's full-row multisets (3 literal-IP, 3 structured-IP
+and 38 webhook events). This verifies the serialization contract against real data;
+it is not a deployed application or 30-day performance result.
+
+The production Helm render contains nine resources. Before/after comparison finds
+only the application container image changes; lint passes. No index SQL is packaged
+in Helm. The immutable image build is tracked in
+[Jenkins build #1](https://jenkins.platform.stg.msgsndr.net/job/staging/job/platform/job/hyperdx-sparse-search-224e0c6c/1/).
+
+PR #42's repository-wide `hardcoded_api_keys` gate flags existing webhook/example
+files outside this diff; the separate Orca secrets scan passed. The owner previously
+directed these findings to the gate owner. They remain unresolved and are not
+bypassed by this implementation. No production application deployment or live
+source-table index changes have been performed in this checkpoint.
+
+The image build finished SUCCESS in 674.380 seconds. All four compiled runtime
+checks passed as the `node` user, including frontend HTTP/assets, existing search
+and cancellation behavior, and the new sparse-index contract. Linux/amd64, source
+revision and absence of operational SQL from the image were verified.
+[Production mirror #1](https://jenkins.platform.prd.msgsndr.net/job/production/job/platform/job/hyperdx-sparse-search-prod-mirror-224e0c6c/1/)
+finished SUCCESS in 15.136 seconds, without rebuilding or deploying. Independent
+registry reads confirm both tags resolve to the same immutable digest:
+
+```text
+gcr.io/highlevel-backend/hyperdx:2.38.0-custom.85-sparse-search-224e0c6c
+sha256:d8d52999c9dde4277904f685265b607c3b9fc1ded95b68b732d7a8e98fe31b0f
+```
+
+Draft [Helm PR #1836](https://github.com/GoHighLevel/platform-infra-helm-charts/pull/1836)
+targets `main`, commit `1c09c1be`, and changes only that production image tag.
+Both PRs await the owner's merges and applicable gates. No live source-table DDL,
+historical backfill, production/staging rollout or 30-day acceptance is claimed.
+The canonical report records this selection while retaining prior measurements;
+the current local browser screenshot is
+`.ai-local/one-off/search-reliability-20261219/sparse-implementation-report.png`.
