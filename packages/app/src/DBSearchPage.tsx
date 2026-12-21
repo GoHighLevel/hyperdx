@@ -1908,7 +1908,6 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
     setLoadedHistogramScope(undefined);
   }
   const histogramDeferred =
-    dashboard == null &&
     searchedSource?.kind === SourceKind.Log &&
     loadedHistogramScope !== searchScope &&
     searchedTimeRange[1].getTime() - searchedTimeRange[0].getTime() >
