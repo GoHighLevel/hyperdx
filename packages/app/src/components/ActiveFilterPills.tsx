@@ -36,7 +36,11 @@ import {
 } from '@/utils/clipboard';
 
 import type { SearchFilterPin } from './searchFilterPins';
-import { sameToolbarSearchTerm, toolbarSearchField } from './toolbarSearchTerm';
+import {
+  parseToolbarPath,
+  sameToolbarSearchTerm,
+  toolbarSearchField,
+} from './toolbarSearchTerm';
 
 const MAX_VISIBLE_PILLS = 8;
 // Cap the value list fetched for the in-pill value picker.
@@ -513,10 +517,7 @@ function AddFilter({
   const isSubstring = operator === 'contains' || operator === 'notContains';
   const searchWholeJson = isJson && isSubstring;
   const requirePath = columnType.startsWith('Map(') || (isJson && !isSubstring);
-  const path =
-    allowPath && pathInput.trim()
-      ? pathInput.split('.').map(key => key.trim())
-      : [];
+  const path = allowPath && field ? parseToolbarPath(pathInput, field) : [];
   const validPath = (!requirePath || path.length > 0) && path.every(Boolean);
   const options = useMemo(() => [...fields.keys()].sort(), [fields]);
   const valid =

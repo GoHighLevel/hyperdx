@@ -1,4 +1,5 @@
 import SqlString from 'sqlstring';
+import { splitLuceneField } from '@hyperdx/common-utils/dist/queryParser';
 import type {
   Filter,
   ToolbarSearchTerm,
@@ -8,6 +9,17 @@ export function toolbarSearchField(
   term: Pick<ToolbarSearchTerm, 'column' | 'path'>,
 ) {
   return [term.column, ...term.path].join('.');
+}
+
+/**
+ * Users paste field names copied from the search bar, so honor lucene `\.`
+ * escapes and drop a leading `<column>.` prefix.
+ */
+export function parseToolbarPath(input: string, column: string): string[] {
+  const path = input.trim()
+    ? splitLuceneField(input.trim()).map(key => key.trim())
+    : [];
+  return path.length > 1 && path[0] === column ? path.slice(1) : path;
 }
 
 export function getToolbarSearchTerm(
