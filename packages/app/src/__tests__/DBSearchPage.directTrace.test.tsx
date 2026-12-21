@@ -363,8 +363,9 @@ describe('DBSearchPage direct trace flow', () => {
     ];
   });
 
-  it('shows Add filter in a dashboard-backed Developer View', async () => {
+  it.each([6, 7])('handles a %i-hour log dashboard', async rangeHours => {
     mockDirectTraceId = null;
+    mockRangeHours = rangeHours;
     mockSearchedConfig = { ...mockSearchedConfig, source: 'log-source' };
     const dashboard: Dashboard = {
       id: 'developer-view',
@@ -383,7 +384,7 @@ describe('DBSearchPage direct trace flow', () => {
         },
         time: {
           from: 1,
-          to: 60000,
+          to: 1 + rangeHours * 60 * 60 * 1000,
           isLive: false,
           liveInterval: 300000,
           refreshFrequency: 10000,
@@ -408,6 +409,19 @@ describe('DBSearchPage direct trace flow', () => {
     expect(
       screen.getByRole('button', { name: 'Add filter' }),
     ).toBeInTheDocument();
+    expect(screen.getByTestId('independent-row-results')).toBeVisible();
+    act(() => latestRowTableProps?.onInitialResultsReady());
+
+    if (rangeHours === 7) {
+      expect(latestCountProps?.enabled).toBe(false);
+      expect(latestHistogramProps?.enabled ?? false).toBe(false);
+      act(() => screen.getByRole('button', { name: 'Load chart' }).click());
+    } else {
+      expect(screen.queryByRole('button', { name: 'Load chart' })).toBeNull();
+    }
+
+    await waitFor(() => expect(latestHistogramProps?.enabled).toBe(true));
+    expect(latestCountProps?.enabled).toBe(true);
   });
 
   it('shows the incident guide to log-search users without a query action', async () => {
