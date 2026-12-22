@@ -10,6 +10,7 @@ import {
   translateExponentialHistogram,
   translateHistogram,
 } from '@/core/histogram';
+import { collectMapEqualityValues } from '@/core/mapEqualityPrefilter';
 import { Metadata, unquoteIdentifier } from '@/core/metadata';
 import {
   convertDateRangeToGranularityString,
@@ -54,6 +55,7 @@ import {
   SortSpecificationList,
   SqlAstFilter,
   SQLInterval,
+  UseTextIndex,
 } from '@/types';
 import { substituteChartConfigVariables } from '@/variables';
 
@@ -1335,10 +1337,51 @@ async function renderWhere(
         })
       : new Map();
 
+  let prefilterSerializer: CustomSchemaSQLSerializerV2 | undefined;
+  const renderWithMapPrefilter = async (
+    args: Parameters<typeof renderWhereExpressionStr>[0],
+  ): Promise<ChSql> => {
+    const condition = await renderWhereExpressionStr(args);
+    if (
+      !chartConfig.textPrefilterMapColumn ||
+      !chartConfig.implicitColumnExpression ||
+      chartConfig.useTextIndexForImplicitColumn === UseTextIndex.Disabled ||
+      !chartConfig.from.databaseName ||
+      hasSubqueryCte(chartConfig.with)
+    ) {
+      return chSql`${{ UNSAFE_RAW_SQL: condition }}`;
+    }
+    const values = collectMapEqualityValues(
+      condition,
+      chartConfig.textPrefilterMapColumn,
+    );
+    if (values.length === 0) return chSql`${{ UNSAFE_RAW_SQL: condition }}`;
+    prefilterSerializer ??= new CustomSchemaSQLSerializerV2({
+      metadata,
+      databaseName: chartConfig.from.databaseName,
+      tableName: chartConfig.from.tableName,
+      connectionId: chartConfig.connection,
+      implicitColumnExpression: chartConfig.implicitColumnExpression,
+      useTextIndexForImplicitColumn: chartConfig.useTextIndexForImplicitColumn,
+    });
+    const serializer = prefilterSerializer;
+    const predicates = (
+      await Promise.all(
+        values.map(value => serializer.renderMapEqualityPrefilter(value)),
+      )
+    ).filter(predicate => predicate !== undefined);
+    return chSql`${{
+      UNSAFE_RAW_SQL:
+        predicates.length > 0
+          ? `${predicates.join(' AND ')} AND (${condition})`
+          : condition,
+    }}`;
+  };
+
   let whereSearchCondition: ChSql | [] = [];
   if (isNonEmptyWhereExpr(chartConfig.where)) {
     whereSearchCondition = wrapChSqlIfNotEmpty(
-      await renderWhereExpression({
+      await renderWithMapPrefilter({
         condition:
           (chartConfig.whereLanguage ?? 'sql') === 'sql'
             ? rewriteSqlFilterWithKvItems(
@@ -1413,7 +1456,7 @@ async function renderWhere(
             ? rewriteSqlFilterWithKvItems(filter.condition, textIndexInfoLookup)
             : filter.condition;
         return wrapChSqlIfNotEmpty(
-          await renderWhereExpression({
+          await renderWithMapPrefilter({
             condition,
             from: chartConfig.from,
             language: filter.type,

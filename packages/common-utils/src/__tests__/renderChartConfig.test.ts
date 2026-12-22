@@ -12,6 +12,7 @@ import {
   DisplayType,
   MetricsDataType,
   QuerySettings,
+  UseTextIndex,
 } from '@/types';
 
 describe('renderChartConfig', () => {
@@ -1509,6 +1510,275 @@ describe('renderChartConfig', () => {
     });
   });
 
+  describe('opt-in Map equality text prefilter', () => {
+    const condition = "((json_payload['message']  =  'x y')) AND value > 0";
+    const prefix = "hasAllTokens(lower(raw_log), lower('x y'))";
+    const baseConfig: ChartConfigWithOptDateRange = {
+      connection: 'test-connection',
+      from: { databaseName: 'default', tableName: 'logs' },
+      select: 'raw_log',
+      where: condition,
+      whereLanguage: 'sql',
+      implicitColumnExpression: 'raw_log',
+    };
+    const enabledConfig = {
+      ...baseConfig,
+      textPrefilterMapColumn: 'json_payload',
+    };
+    const render = async (config: ChartConfigWithOptDateRange) =>
+      parameterizedQueryToSql(
+        await renderChartConfig(config, mockMetadata, []),
+      );
+
+    beforeEach(() => {
+      mockMetadata.getSkipIndices.mockResolvedValue([
+        {
+          name: 'raw_text',
+          type: 'text',
+          typeFull: 'text(tokenizer=splitByNonAlpha)',
+          expression: 'lower(raw_log)',
+          granularity: 1,
+        },
+      ]);
+      mockMetadata.getSetting.mockResolvedValue('1');
+      mockMetadata.getServerVersion = jest
+        .fn()
+        .mockResolvedValue([26, 5, 0, 0]);
+      const columns: ColumnMeta[] = [
+        {
+          name: 'json_payload',
+          type: 'Map(String, String)',
+          codec_expression: '',
+          comment: '',
+          default_expression: '',
+          default_type: '',
+          ttl_expression: '',
+        },
+        {
+          name: 'raw_log',
+          type: 'String',
+          codec_expression: '',
+          comment: '',
+          default_expression: '',
+          default_type: '',
+          ttl_expression: '',
+        },
+      ];
+      mockMetadata.getColumns.mockResolvedValue(columns);
+      mockMetadata.getColumn.mockImplementation(async ({ column }) =>
+        columns.find(c => c.name === column),
+      );
+    });
+
+    it('preserves SQL byte-for-byte when unset', async () => {
+      const before = await render(baseConfig);
+      expect(before).toContain(`(${condition})`);
+      expect(before).not.toContain('hasAllTokens');
+      mockMetadata.getSkipIndices.mockResolvedValue([]);
+      expect(await render(baseConfig)).toBe(before);
+    });
+
+    it('prefixes where without reserializing the rendered text', async () => {
+      const before = await render(baseConfig);
+      expect(await render(enabledConfig)).toBe(
+        before.replace(`(${condition})`, `(${prefix} AND (${condition}))`),
+      );
+    });
+
+    it.each(['AND', 'OR'] as const)(
+      'prefixes each filter independently with %s grouping',
+      async filtersLogicalOperator => {
+        const other = "json_payload['message'] = 'other word'";
+        const config = {
+          ...baseConfig,
+          where: '',
+          filtersLogicalOperator,
+          filters: [
+            { type: 'sql' as const, condition },
+            { type: 'sql' as const, condition: other },
+          ],
+        };
+        const before = await render(config);
+        expect(
+          await render({ ...config, textPrefilterMapColumn: 'json_payload' }),
+        ).toBe(
+          before
+            .replace(`(${condition})`, `(${prefix} AND (${condition}))`)
+            .replace(
+              `(${other})`,
+              `(hasAllTokens(lower(raw_log), lower('other word')) AND (${other}))`,
+            ),
+        );
+      },
+    );
+
+    it.each(['where', 'filter'] as const)(
+      'prefilters rendered Lucene %s',
+      async target => {
+        const lucene = 'json_payload.message:"x y"';
+        const config =
+          target === 'where'
+            ? { ...baseConfig, where: lucene, whereLanguage: 'lucene' as const }
+            : {
+                ...baseConfig,
+                where: '',
+                filters: [{ type: 'lucene' as const, condition: lucene }],
+              };
+        const before = await render(config);
+        const equality =
+          "((`json_payload`['message'] = 'x y' AND indexHint(mapContains(`json_payload`, 'message'))))";
+        expect(before).toContain(equality);
+        expect(
+          await render({ ...config, textPrefilterMapColumn: 'json_payload' }),
+        ).toBe(
+          before.replace(`(${equality})`, `(${prefix} AND (${equality}))`),
+        );
+      },
+    );
+
+    it.each([
+      'missing index',
+      'disabled',
+      'setting off',
+      'enabled without index',
+      'enabled setting off',
+      'wrong tokenizer',
+      'wrong column',
+      'missing implicit',
+      'no database',
+      'subquery CTE',
+    ])('leaves SQL unchanged for %s', async reason => {
+      const config = { ...baseConfig };
+      if (reason.includes('without index') || reason === 'missing index')
+        mockMetadata.getSkipIndices.mockResolvedValue([]);
+      if (reason === 'disabled')
+        config.useTextIndexForImplicitColumn = UseTextIndex.Disabled;
+      if (reason.startsWith('enabled'))
+        config.useTextIndexForImplicitColumn = UseTextIndex.Enabled;
+      if (reason.includes('setting off'))
+        mockMetadata.getSetting.mockResolvedValue('0');
+      if (reason === 'missing implicit')
+        config.implicitColumnExpression = undefined;
+      if (reason === 'no database')
+        config.from = { ...config.from, databaseName: '' };
+      if (reason === 'subquery CTE')
+        config.with = [
+          {
+            name: 'temp',
+            isSubquery: true,
+            chartConfig: {
+              ...baseConfig,
+              where: '',
+              timestampValueExpression: 'timestamp',
+            },
+          },
+        ];
+      if (reason === 'wrong tokenizer' || reason === 'wrong column')
+        mockMetadata.getSkipIndices.mockResolvedValue([
+          {
+            name: 'other',
+            type: 'text',
+            typeFull:
+              reason === 'wrong tokenizer'
+                ? 'text(tokenizer=ngrams(3))'
+                : 'text(tokenizer=splitByNonAlpha)',
+            expression:
+              reason === 'wrong column' ? 'other_log' : 'lower(raw_log)',
+            granularity: 1,
+          },
+        ]);
+      expect(
+        await render({ ...config, textPrefilterMapColumn: 'json_payload' }),
+      ).toBe(await render(config));
+    });
+
+    it.each([false, true])(
+      'finds the token index regardless of index order (reverse=%s)',
+      async reverse => {
+        const indices = [
+          {
+            name: 'ngrams',
+            type: 'text',
+            typeFull: 'text(tokenizer=ngrams(3))',
+            expression: 'lower(raw_log)',
+            granularity: 1,
+          },
+          {
+            name: 'words',
+            type: 'text',
+            typeFull: 'text(tokenizer=splitByNonAlpha)',
+            expression: 'lower(raw_log)',
+            granularity: 1,
+          },
+        ];
+        mockMetadata.getSkipIndices.mockResolvedValue(
+          reverse ? indices.reverse() : indices,
+        );
+        expect(await render(enabledConfig)).toContain(
+          `${prefix} AND (${condition})`,
+        );
+      },
+    );
+
+    it('respects an index without lower()', async () => {
+      mockMetadata.getSkipIndices.mockResolvedValue([
+        {
+          name: 'raw_text',
+          type: 'text',
+          typeFull: 'text(tokenizer=splitByNonAlpha)',
+          expression: 'raw_log',
+          granularity: 1,
+        },
+      ]);
+      expect(await render(enabledConfig)).toContain(
+        `hasAllTokens(raw_log, 'x y') AND (${condition})`,
+      );
+    });
+
+    it('deduplicates values within a condition', async () => {
+      const sql = await render({
+        ...enabledConfig,
+        where: "json_payload['a'] = 'x y' AND json_payload['b'] = 'x y'",
+      });
+      expect(sql.match(/hasAllTokens/g)).toHaveLength(1);
+    });
+
+    it.each([
+      "json_payload['a'] = 'word' OR value = 1",
+      "json_payload['a'] = 'word' AND (",
+    ])('leaves unsupported conditions unchanged: %s', async where => {
+      expect(await render({ ...enabledConfig, where })).toBe(
+        await render({ ...baseConfig, where }),
+      );
+    });
+
+    it('does not prefilter sql_ast or aggConditions', async () => {
+      const config = {
+        ...baseConfig,
+        where: '',
+        select: [
+          {
+            aggFn: 'count' as const,
+            valueExpression: '',
+            aggCondition: condition,
+            aggConditionLanguage: 'sql' as const,
+          },
+        ],
+        filters: [
+          {
+            type: 'sql_ast' as const,
+            left: "json_payload['message']",
+            operator: '=' as const,
+            right: "'x y'",
+          },
+        ],
+      };
+      expect(
+        await render({ ...config, textPrefilterMapColumn: 'json_payload' }),
+      ).toBe(await render(config));
+    });
+  });
+
   describe('SQL filter KV items direct_read optimization', () => {
     const stubKvItemsMetadata = () => {
       mockMetadata.getColumns = jest.fn().mockResolvedValue([
@@ -1553,6 +1823,45 @@ describe('renderChartConfig', () => {
       timestampValueExpression: 'Timestamp',
       dateRange: [new Date('2025-01-01'), new Date('2025-01-02')],
       granularity: '1 minute',
+    });
+
+    it('leaves a KV-items rewrite unchanged when Map prefiltering is enabled', async () => {
+      stubKvItemsMetadata();
+      const indices = await mockMetadata.getSkipIndices({
+        databaseName: 'default',
+        tableName: 'otel_logs',
+        connectionId: 'test-connection',
+      });
+      mockMetadata.getSkipIndices.mockResolvedValue([
+        ...indices,
+        {
+          name: 'body_text',
+          type: 'text',
+          typeFull: 'text(tokenizer=splitByNonAlpha)',
+          expression: 'lower(Body)',
+          granularity: 1,
+        },
+      ]);
+      mockMetadata.getSetting.mockResolvedValue('1');
+      const config = {
+        ...buildConfig("LogAttributes['service.name'] = 'api'"),
+        implicitColumnExpression: 'Body',
+      };
+      const before = parameterizedQueryToSql(
+        await renderChartConfig(config, mockMetadata, querySettings),
+      );
+      const after = parameterizedQueryToSql(
+        await renderChartConfig(
+          { ...config, textPrefilterMapColumn: 'LogAttributes' },
+          mockMetadata,
+          querySettings,
+        ),
+      );
+      expect(before).toContain(
+        "has(`LogAttributeItems`, concat('service.name', '=', 'api'))",
+      );
+      expect(after).toBe(before);
+      expect(after).not.toContain('hasAllTokens');
     });
 
     it('rewrites `Map[key] = value` to has() when a KV items column exists', async () => {
