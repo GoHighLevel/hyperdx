@@ -24,11 +24,12 @@ import {
 import {
   parseTokenizerFromTextIndex,
   splitAndTrimWithBracket,
+  TextIndexTokenizer,
 } from '@/core/utils';
 import { UseTextIndex } from '@/types';
 
 /** Max number of tokens to pass to hasAllTokens(), which supports up to 64 tokens as of ClickHouse v25.12. */
-const HAS_ALL_TOKENS_CHUNK_SIZE = 50;
+export const HAS_ALL_TOKENS_CHUNK_SIZE = 50;
 const ipAddressSchema = z.string().ip();
 
 /**
@@ -1579,6 +1580,29 @@ export class CustomSchemaSQLSerializerV2 extends SQLSerializer {
     this.textIndexInfoLookupPromise = this.buildTextIndexInfoLookup();
   }
 
+  async renderMapEqualityPrefilter(value: string): Promise<string | undefined> {
+    const column = this.implicitColumnExpression;
+    if (
+      !column ||
+      this.useTextIndexForImplicitColumn === UseTextIndex.Disabled ||
+      !(await this.enableTextIndexPromise)
+    ) {
+      return undefined;
+    }
+    const result = await this.findTextIndex(column, 'splitByNonAlpha');
+    if (!result) return undefined;
+    const tokens = this.tokenizeTerm(value);
+    if (tokens.length === 0 || tokens.length > HAS_ALL_TOKENS_CHUNK_SIZE) {
+      return undefined;
+    }
+    return result.indexHasLower
+      ? SqlString.format('hasAllTokens(?, lower(?))', [
+          SqlString.raw(`lower(${column})`),
+          value,
+        ])
+      : SqlString.format('hasAllTokens(?, ?)', [SqlString.raw(column), value]);
+  }
+
   private buildTextIndexInfoLookup(): Promise<TextIndexInfoLookup> {
     return buildTextIndexInfoLookup({
       metadata: this.metadata,
@@ -2024,6 +2048,7 @@ export class CustomSchemaSQLSerializerV2 extends SQLSerializer {
 
   private async findTextIndex(
     columnExpression: string,
+    tokenizerType?: TextIndexTokenizer['type'],
   ): Promise<{ index: SkipIndexMetadata; indexHasLower: boolean } | undefined> {
     const skipIndices = await this.skipIndicesPromise;
 
@@ -2036,6 +2061,8 @@ export class CustomSchemaSQLSerializerV2 extends SQLSerializer {
         idx.type === 'text' &&
         // Sparse grams serve literal LIKE searches, not word-token matching.
         parseTokenizerFromTextIndex(idx)?.type !== 'sparseGrams' &&
+        (tokenizerType === undefined ||
+          parseTokenizerFromTextIndex(idx)?.type === tokenizerType) &&
         this.indexCoversColumn(idx.expression, columnExpression),
     );
 

@@ -168,6 +168,9 @@ export function buildSearchChartConfig(
     ...(useTextIndexForImplicitColumn != null
       ? { useTextIndexForImplicitColumn }
       : {}),
+    ...(isLogSource(source) && source.textPrefilterMapColumn != null
+      ? { textPrefilterMapColumn: source.textPrefilterMapColumn }
+      : {}),
     ...(bodyExpression != null ? { bodyExpression } : {}),
     ...pickSampleWeightExpressionProps(source),
     ...(mergedFilters.length > 0 ? { filters: mergedFilters } : {}),

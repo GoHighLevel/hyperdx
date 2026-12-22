@@ -457,6 +457,10 @@ function formatExternalSource(source: SourceDocument) {
  *           description: Column used for full text search if no property is specified in a Lucene-based search. Typically the message body of a log.
  *           nullable: true
  *           example: Body
+ *         textPrefilterMapColumn:
+ *           type: string
+ *           description: Opt-in Map column whose values are guaranteed to also appear verbatim in implicitColumnExpression. Adds a token prefilter to exact Map equality when a covering splitByNonAlpha text index is available and enabled. Leave unset for OTel attributes, which are not guaranteed to appear in Body.
+ *           example: json_payload
  *         knownColumnsListExpression:
  *           type: string
  *           description: For Distributed table sources whose target tables have non-matching column sets. A list of columns supported across all target tables, used instead of SELECT * when fetching full row data. Leave blank to select all columns.

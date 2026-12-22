@@ -1632,6 +1632,8 @@ export const _ChartConfigSchema = SharedChartSettingsSchema.extend({
   // do not populate this (different semantic for `spanNameExpression`).
   bodyExpression: z.string().optional(),
   useTextIndexForImplicitColumn: UseTextIndexSchema.optional(),
+  // Opt in only when this Map's values also occur verbatim in the implicit column.
+  textPrefilterMapColumn: z.string().optional(),
   sampleWeightExpression: z.string().optional(),
   markdown: z.string().optional(),
   filtersLogicalOperator: z.enum(['AND', 'OR']).optional(),
@@ -2470,6 +2472,8 @@ export const LogSourceSchema = BaseSourceSchema.extend({
   metadataMaterializedViews: MetadataMaterializedViewsSchema.optional(),
   orderByExpression: z.string().optional(),
   useTextIndexForImplicitColumn: UseTextIndexSchema.optional(),
+  // Opt in only when this Map's values also occur verbatim in the implicit column.
+  textPrefilterMapColumn: z.string().optional(),
 });
 
 // Trace source form schema

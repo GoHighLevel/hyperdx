@@ -580,6 +580,10 @@ export async function runConfigTile(
       connection: source.connection.toString(),
       timestampValueExpression: source.timestampValueExpression,
       implicitColumnExpression: implicitColumn,
+      textPrefilterMapColumn:
+        source.kind === SourceKind.Log
+          ? source.textPrefilterMapColumn
+          : undefined,
       useTextIndexForImplicitColumn,
       dateRange: [startDate, endDate] as [Date, Date],
       variables: options?.variables,
