@@ -1097,6 +1097,7 @@ describe('useChartConfig', () => {
         ],
         meta: mockResponse1.meta,
         rows: 5,
+        countedFrom: new Date('2025-10-01T00:00:00Z'),
         isComplete: true,
       });
       expect(result.current.isLoading).toBe(false);
@@ -1222,6 +1223,7 @@ describe('useChartConfig', () => {
         data: [...mockResponse2.data, ...mockResponse1.data],
         meta: mockResponse1.meta,
         rows: 4,
+        countedFrom: new Date('2025-10-01T12:00:00Z'),
         isComplete: false,
       });
       expect(result.current.isFetching).toBe(true);
@@ -1247,6 +1249,7 @@ describe('useChartConfig', () => {
         ],
         meta: mockResponse1.meta,
         rows: 5,
+        countedFrom: new Date('2025-10-01T00:00:00Z'),
         isComplete: true,
       });
     });
@@ -1299,6 +1302,7 @@ describe('useChartConfig', () => {
         data: mockResponse1.data,
         meta: mockResponse1.meta,
         rows: 1,
+        countedFrom: new Date('2025-10-01T18:00:00Z'),
         isComplete: false,
       });
     });
@@ -1378,6 +1382,7 @@ describe('useChartConfig', () => {
         data: mockSuccess.data,
         meta: mockSuccess.meta,
         rows: mockSuccess.rows,
+        countedFrom: new Date('2025-10-01T18:00:00Z'),
         isComplete: false,
       });
     });
@@ -1515,6 +1520,7 @@ describe('useChartConfig', () => {
         data: [],
         meta: mockResponse.meta,
         rows: 0,
+        countedFrom: new Date('2025-10-01T00:00:00Z'),
         isComplete: true,
       });
       expect(result.current.isLoading).toBe(false);
@@ -1852,6 +1858,7 @@ describe('useChartConfig', () => {
         ],
         meta: mockResponse1.meta,
         rows: 5,
+        countedFrom: new Date('2025-10-01T00:00:00Z'),
         isComplete: true,
       });
       expect(result.current.isLoading).toBe(false);
@@ -1914,6 +1921,7 @@ describe('useChartConfig', () => {
         data: mockResponse1.data,
         meta: mockResponse1.meta,
         rows: 2,
+        countedFrom: new Date('2025-10-01T18:00:00Z'),
         isComplete: false,
       });
       expect(result.current.isFetching).toBe(true);
@@ -1932,6 +1940,7 @@ describe('useChartConfig', () => {
         ],
         meta: mockResponse1.meta,
         rows: 5,
+        countedFrom: new Date('2025-10-01T00:00:00Z'),
         isComplete: true,
       });
     });

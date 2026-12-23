@@ -5,6 +5,8 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 
 import { FilterGroup } from '@/components/DBSearchPageFilters';
 
+import { FILTER_NAV_ATTRIBUTE } from './filterKeyboardNav';
+
 import classes from '@styles/SearchPage.module.scss';
 
 type NestedFilterGroupProps = {
@@ -129,6 +131,7 @@ export const NestedFilterGroup = ({
               p="0"
               pr="xxxs"
               data-testid="nested-filter-group-control"
+              {...{ [FILTER_NAV_ATTRIBUTE]: 'field' }}
               classNames={{
                 chevron: 'm-0',
                 label: 'p-0',

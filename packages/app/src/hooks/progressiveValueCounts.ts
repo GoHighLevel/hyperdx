@@ -1,5 +1,7 @@
 import { BuilderChartConfigWithDateRange } from '@hyperdx/common-utils/dist/types';
 
+import { isScanLimitError } from '@/utils/budgetedWindows';
+
 export type ProgressiveValueCounts = {
   counts: Map<string, string>;
   complete: boolean;
@@ -48,13 +50,7 @@ export async function fetchProgressiveValueCounts({
     } catch (error) {
       signal.throwIfAborted();
       // Retrying invalid SQL/auth errors cannot be fixed by a smaller scan.
-      if (
-        cursor - start > 60_000 &&
-        error instanceof Error &&
-        /memory.limit|time.?out|time.limit|too.many.rows|limit.exceeded/i.test(
-          error.message,
-        )
-      ) {
+      if (cursor - start > 60_000 && isScanLimitError(error)) {
         windowMs = Math.max(60_000, Math.floor((cursor - start) / 2));
         maxWindowMs = Math.min(maxWindowMs, windowMs);
         continue;

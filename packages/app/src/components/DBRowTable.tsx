@@ -154,6 +154,7 @@ import {
   useExpandableRows,
 } from './ExpandableRowTable';
 import LogLevel from './LogLevel';
+import RowsSkeleton from './RowsSkeleton';
 
 import summaryStyles from './LogSummaryDemo/LiveSummaryContent.module.scss';
 import styles from '@styles/LogTable.module.scss';
@@ -1659,7 +1660,11 @@ export const RawLogTable = memo(
                         )}
                       >
                         {isLoading ? (
-                          <div className="my-3">
+                          <div
+                            className={cx('my-3', {
+                              'w-100': dedupedRows.length === 0,
+                            })}
+                          >
                             <div className="d-inline-block">
                               <IconRefresh size={14} className="spin-animate" />
                             </div>{' '}
@@ -1692,6 +1697,7 @@ export const RawLogTable = memo(
                               </>
                             ) : null}
                             ...
+                            {dedupedRows.length === 0 && <RowsSkeleton />}
                           </div>
                         ) : isError && error ? (
                           <ChartErrorState

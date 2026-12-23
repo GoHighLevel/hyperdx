@@ -50,6 +50,7 @@ import { IS_MTVIEWS_ENABLED } from '@/config';
 import { buildMTViewSelectQuery } from '@/hdxMTViews';
 import { useMetadataWithSettings } from '@/hooks/useMetadata';
 import { useSource } from '@/source';
+import { ScanPauseReason, scanWithinBudget } from '@/utils/budgetedWindows';
 import {
   resolvePromqlQueryStep,
   substitutePromqlRangeMacros,
@@ -69,6 +70,11 @@ interface AdditionalUseQueriedChartConfigOptions {
    */
   enableQueryChunking?: boolean;
   enableParallelQueries?: boolean;
+  /**
+   * Stop a chunked query between windows once this much time is spent, keeping
+   * what was counted. Refetching resumes from there instead of starting over.
+   */
+  chunkTimeBudgetMs?: number;
   /** Evaluate PromQL number tiles once, at the selected end time. */
   promqlInstant?: boolean;
 }
@@ -80,11 +86,16 @@ type TimeWindow = {
 
 type TQueryFnData = Pick<ResponseJSON<any>, 'data' | 'meta' | 'rows'> & {
   isComplete: boolean;
+  /** For chunked queries, the start of the contiguous newest part counted. */
+  countedFrom?: Date;
+  /** Set when a budgeted query stopped before covering the whole range. */
+  pauseReason?: ScanPauseReason;
 };
 
 type TChunk = {
   chunk: ResponseJSON<Record<string, string | number>>;
   isComplete: boolean;
+  countedFrom?: Date;
 };
 
 const isFilteredSearchChart = (config: ChartConfigWithOptDateRange) => {
@@ -185,6 +196,8 @@ async function* fetchDataInChunks({
   signal,
   enableQueryChunking = false,
   enableParallelQueries = false,
+  chunkTimeBudgetMs,
+  resumeBefore,
   metadata,
   querySettings,
 }: {
@@ -193,9 +206,11 @@ async function* fetchDataInChunks({
   signal: AbortSignal;
   enableQueryChunking?: boolean;
   enableParallelQueries?: boolean;
+  chunkTimeBudgetMs?: number;
+  resumeBefore?: Date;
   metadata: Metadata;
   querySettings: QuerySettings | undefined;
-}) {
+}): AsyncGenerator<TChunk, void> {
   const windows =
     enableQueryChunking && shouldUseChunking(config)
       ? getGranularityAlignedTimeWindows(config)
@@ -259,6 +274,19 @@ async function* fetchDataInChunks({
       : execute();
   };
 
+  const scanWindows = windows.filter(w => w !== undefined);
+  if (chunkTimeBudgetMs != null && scanWindows.length > 0) {
+    yield* scanWithinBudget({
+      windows: scanWindows.filter(
+        w => resumeBefore == null || w.dateRange[1] <= resumeBefore,
+      ),
+      budgetMs: chunkTimeBudgetMs,
+      signal,
+      run: w => queryWindow(windowedConfigFor(w), signal),
+    });
+    return;
+  }
+
   if (enableParallelQueries) {
     // Field and free-text searches share capacity across panels and keep
     // complete buckets ordered while older windows are still running.
@@ -299,6 +327,7 @@ async function* fetchDataInChunks({
             const chunk = bufferedChunks.shift();
             yield {
               chunk,
+              countedFrom: group[flushed]?.dateRange[0],
               isComplete:
                 groupIndex === groups.length - 1 && bufferedChunks.length === 0,
             };
@@ -321,14 +350,18 @@ async function* fetchDataInChunks({
     if (signal.aborted) return;
     const result = await queryWindow(windowedConfig, signal);
 
-    yield { chunk: result, isComplete: i === windows.length - 1 };
+    yield {
+      chunk: result,
+      countedFrom: windows[i]?.dateRange[0],
+      isComplete: i === windows.length - 1,
+    };
   }
 }
 
 /** Append the given chunk to the given accumulated result. Exported for tests. */
 export function appendChunk(
   accumulated: TQueryFnData,
-  { chunk, isComplete }: TChunk,
+  { chunk, isComplete, countedFrom }: TChunk,
 ): TQueryFnData {
   const chunkData = chunk.data || [];
   const accumulatedData = accumulated?.data || [];
@@ -344,6 +377,7 @@ export function appendChunk(
     meta: chunk.meta,
     rows: (accumulated?.rows || 0) + (chunk.rows || 0),
     isComplete,
+    ...(countedFrom != null ? { countedFrom } : {}),
   };
 }
 
@@ -490,7 +524,16 @@ export function useQueriedChartConfig(
       const query = queryClient
         .getQueryCache()
         .find({ queryKey: context.queryKey, exact: true });
-      const isRefetch = !!query && query.state.data !== undefined;
+      const cached = queryClient.getQueryData<TQueryFnData>(context.queryKey);
+      const resumeFrom =
+        options?.chunkTimeBudgetMs != null &&
+        cached != null &&
+        !cached.isComplete &&
+        cached.countedFrom != null
+          ? cached
+          : undefined;
+      const isRefetch =
+        !resumeFrom && !!query && query.state.data !== undefined;
 
       const emptyValue: TQueryFnData = {
         data: [],
@@ -505,25 +548,47 @@ export function useQueriedChartConfig(
         signal: context.signal,
         enableQueryChunking: options?.enableQueryChunking,
         enableParallelQueries: options?.enableParallelQueries,
+        chunkTimeBudgetMs: options?.chunkTimeBudgetMs,
+        resumeBefore: resumeFrom?.countedFrom,
         metadata,
         querySettings: source?.querySettings,
       });
 
-      let accumulatedChunks: TQueryFnData = emptyValue;
-      for await (const chunk of chunks) {
-        if (context.signal.aborted) {
-          break;
-        }
-
-        accumulatedChunks = appendChunk(accumulatedChunks, chunk);
-
+      let accumulatedChunks: TQueryFnData = resumeFrom ?? emptyValue;
+      const publish = (value: TQueryFnData) => {
+        accumulatedChunks = value;
         // When refetching, the cache is not updated until all chunks are fetched.
         if (!isRefetch) {
-          queryClient.setQueryData<TQueryFnData>(
-            context.queryKey,
-            accumulatedChunks,
-          );
+          queryClient.setQueryData<TQueryFnData>(context.queryKey, value);
         }
+      };
+      if (resumeFrom) publish({ ...resumeFrom, pauseReason: undefined });
+      let pauseReason: ScanPauseReason = 'budget';
+      try {
+        for await (const chunk of chunks) {
+          if (context.signal.aborted) {
+            break;
+          }
+          publish(appendChunk(accumulatedChunks, chunk));
+        }
+      } catch (error) {
+        // Bars already counted stay useful; only a scan with nothing to show
+        // surfaces as a chart error.
+        if (
+          context.signal.aborted ||
+          options?.chunkTimeBudgetMs == null ||
+          accumulatedChunks.countedFrom == null
+        ) {
+          throw error;
+        }
+        pauseReason = 'error';
+      }
+      if (
+        options?.chunkTimeBudgetMs != null &&
+        !accumulatedChunks.isComplete &&
+        !context.signal.aborted
+      ) {
+        publish({ ...accumulatedChunks, pauseReason });
       }
 
       if (isRefetch && !context.signal.aborted) {

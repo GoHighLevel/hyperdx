@@ -127,6 +127,7 @@ import {
 } from '@/dashboard';
 import { useAliasMapFromChartConfig } from '@/hooks/useChartConfig';
 import { useExplainQuery } from '@/hooks/useExplainQuery';
+import { useHeldDateRange } from '@/hooks/useHeldDateRange';
 import { useInitialResultsGate } from '@/hooks/useInitialResultsGate';
 import {
   chronologicalLogConfig,
@@ -232,6 +233,10 @@ const SearchConfigSchema = z.object({
 type SearchConfigFromSchema = z.infer<typeof SearchConfigSchema>;
 
 const QUERY_KEY_PREFIX = 'search';
+// Counting a long range outlives the search itself, so it must not hold up the
+// elapsed time or live updates, which watch every query under QUERY_KEY_PREFIX.
+const LONG_RANGE_COUNT_KEY_PREFIX = 'search-long-range-count';
+const LONG_RANGE_COUNT_BUDGET_MS = 30_000;
 const NO_SEARCH_PINS: SearchFilterPin[] = [];
 
 // Clicks inside the results panel keep the row side panel open (so users can
@@ -359,8 +364,14 @@ function SearchResultsCountGroup({
   onExpandFilters,
   histogramTimeChartConfig,
   enableParallelQueries,
+  queryKeyPrefix = QUERY_KEY_PREFIX,
+  chunkTimeBudgetMs,
+  onFirstCount,
   enabled = true,
 }: {
+  queryKeyPrefix?: string;
+  chunkTimeBudgetMs?: number;
+  onFirstCount?: () => void;
   enabled?: boolean;
   isFilterSidebarCollapsed: boolean;
   onExpandFilters: () => void;
@@ -374,7 +385,9 @@ function SearchResultsCountGroup({
       )}
       <SearchTotalCountChart
         config={histogramTimeChartConfig}
-        queryKeyPrefix={QUERY_KEY_PREFIX}
+        queryKeyPrefix={queryKeyPrefix}
+        chunkTimeBudgetMs={chunkTimeBudgetMs}
+        onFirstCount={onFirstCount}
         enableParallelQueries={enableParallelQueries}
         enabled={enabled}
       />
@@ -1907,11 +1920,25 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
   ) {
     setLoadedHistogramScope(undefined);
   }
-  const histogramDeferred =
+  const isLongLogRange =
     searchedSource?.kind === SourceKind.Log &&
-    loadedHistogramScope !== searchScope &&
     searchedTimeRange[1].getTime() - searchedTimeRange[0].getTime() >
       AUTO_HISTOGRAM_MAX_HOURS * 60 * 60 * 1000;
+  // Pattern mining needs the complete total, so it still waits to be asked.
+  const histogramDeferred =
+    isLongLogRange && loadedHistogramScope !== searchScope;
+  const countInSteps = isLongLogRange && analysisMode === 'results';
+  const histogramDateRange = useHeldDateRange(
+    searchedTimeRange,
+    JSON.stringify(chartConfig),
+    countInSteps && !!isLive,
+  );
+  const countProgressProps = countInSteps
+    ? {
+        queryKeyPrefix: LONG_RANGE_COUNT_KEY_PREFIX,
+        chunkTimeBudgetMs: LONG_RANGE_COUNT_BUDGET_MS,
+      }
+    : { queryKeyPrefix: QUERY_KEY_PREFIX };
   const loadHistogramButton = (
     <Button
       variant="secondary"
@@ -2097,7 +2124,7 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
       ],
       orderBy: undefined,
       granularity: 'auto',
-      dateRange: searchedTimeRange,
+      dateRange: histogramDateRange,
       displayType: DisplayType.StackedBar,
       with: aliasWith,
       // Preserve the original table select string for "View Events" links
@@ -2117,7 +2144,7 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
     chartConfig,
     searchedSource,
     aliasWith,
-    searchedTimeRange,
+    histogramDateRange,
     searchedConfig.select,
   ]);
 
@@ -2881,7 +2908,9 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
                             }
                             histogramTimeChartConfig={histogramTimeChartConfig}
                             enableParallelQueries
-                            enabled={backgroundReady && !histogramDeferred}
+                            {...countProgressProps}
+                            enabled={isReady}
+                            onFirstCount={onInitialResultsReady}
                           />
                           <Group gap="sm" align="center">
                             <LogFontSizeControl />
@@ -2918,23 +2947,20 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
                           className={searchPageStyles.timeChartContainer}
                           mih="0"
                         >
-                          {histogramDeferred ? (
-                            loadHistogramButton
-                          ) : (
-                            <DBTimeChart
-                              sourceId={searchedConfig.source ?? undefined}
-                              showLegend={false}
-                              config={histogramTimeChartConfig}
-                              enabled={isReady && backgroundReady}
-                              showDisplaySwitcher={false}
-                              showMVOptimizationIndicator={false}
-                              showDateRangeIndicator={false}
-                              queryKeyPrefix={QUERY_KEY_PREFIX}
-                              onTimeRangeSelect={handleTimeRangeSelect}
-                              onFocusSeries={handleFocusSeries}
-                              enableParallelQueries
-                            />
-                          )}
+                          <DBTimeChart
+                            sourceId={searchedConfig.source ?? undefined}
+                            showLegend={false}
+                            config={histogramTimeChartConfig}
+                            enabled={isReady}
+                            showDisplaySwitcher={false}
+                            showMVOptimizationIndicator={false}
+                            showDateRangeIndicator={false}
+                            showCountProgress
+                            {...countProgressProps}
+                            onTimeRangeSelect={handleTimeRangeSelect}
+                            onFocusSeries={handleFocusSeries}
+                            enableParallelQueries
+                          />
                         </Box>
                       )}
                     </>

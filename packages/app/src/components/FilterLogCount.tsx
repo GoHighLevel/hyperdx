@@ -1,4 +1,4 @@
-import { Text } from '@mantine/core';
+import { Skeleton, Text } from '@mantine/core';
 
 export default function FilterLogCount({
   count,
@@ -33,7 +33,13 @@ export default function FilterLogCount({
       title={`${description}${countedTo == null ? '' : ` Counted up to ${new Date(countedTo).toLocaleString()}.`}`}
       aria-label={description}
     >
-      {formatted == null ? '—' : `${partial ? '≥' : ''}${formatted}`}
+      {formatted != null ? (
+        `${partial ? '≥' : ''}${formatted}`
+      ) : loading && !error ? (
+        <Skeleton component="span" display="block" height={9} width={36} />
+      ) : (
+        '—'
+      )}
     </Text>
   );
 }

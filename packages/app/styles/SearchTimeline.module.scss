@@ -1,0 +1,52 @@
+.skeleton {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  width: 100%;
+  height: 100%;
+  padding-block: 6px 30px;
+  padding-inline-end: 5px;
+
+  span {
+    flex: 1;
+    height: 45%;
+    border-radius: 1px;
+    background-color: var(--color-bg-active);
+    animation: sweep 2.4s ease-in-out infinite reverse;
+  }
+}
+
+.rowSkeleton {
+  display: grid;
+  grid-template-columns: 16px 130px 110px 1fr;
+  gap: 12px;
+  align-items: center;
+  height: 32px;
+  padding-inline: 12px;
+  border-bottom: 1px solid var(--color-border);
+
+  span {
+    height: 9px;
+    border-radius: 3px;
+    background-color: var(--color-bg-active);
+    animation: sweep 2.4s ease-in-out infinite;
+  }
+}
+
+@keyframes sweep {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+
+  50% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton span,
+  .rowSkeleton span {
+    animation: none;
+  }
+}

@@ -68,9 +68,14 @@ import {
 import { useSource } from '@/source';
 import { useDeveloperUI } from '@/useDeveloperUI';
 import { usePermissions } from '@/usePermissions';
-import { useLocalStorage } from '@/utils';
+import { logLevelColor, useLocalStorage } from '@/utils';
 
+import {
+  FILTER_NAV_ATTRIBUTE,
+  handleFilterKeyDown,
+} from './DBSearchPageFilters/filterKeyboardNav';
 import { FilterSettingsPanel } from './DBSearchPageFilters/FilterSettingsPopover';
+import { FilterSkeleton } from './DBSearchPageFilters/FilterSkeleton';
 import { useFetchFacets } from './DBSearchPageFilters/hooks';
 import { NestedFilterGroup } from './DBSearchPageFilters/NestedFilterGroup';
 import { sharedFilterFieldsForColumns } from './DBSearchPageFilters/personalFilterDefaults';
@@ -169,6 +174,9 @@ type FilterCheckboxProps = {
   isCountPartial?: boolean;
   countError?: boolean;
   countedTo?: number;
+  /** This value's count relative to the largest in the field, from 0 to 1. */
+  countShare?: number;
+  severityColor?: string;
 };
 
 const TextButton = ({
@@ -247,6 +255,8 @@ const FilterCheckbox = ({
   isCountPartial,
   countError,
   countedTo,
+  countShare,
+  severityColor,
 }: FilterCheckboxProps) => {
   const [pinMenuOpened, setPinMenuOpened] = useState(false);
   const testIdPrefix = `filter-checkbox-${columnName}-${label}`;
@@ -262,6 +272,13 @@ const FilterCheckbox = ({
           : undefined
       }
     >
+      {showLogCounts && countShare != null && (
+        <span
+          className={classes.countShare}
+          style={{ width: `${countShare * 100}%` }}
+          aria-hidden
+        />
+      )}
       <Group
         gap={8}
         onClick={() => onChange?.(!value)}
@@ -277,7 +294,15 @@ const FilterCheckbox = ({
           }}
           indeterminate={value === 'excluded'}
           data-testid={`${testIdPrefix}-input`}
+          {...{ [FILTER_NAV_ATTRIBUTE]: 'value' }}
         />
+        {severityColor && (
+          <span
+            className={classes.severityDot}
+            style={{ backgroundColor: severityColor }}
+            aria-hidden
+          />
+        )}
         <Tooltip
           openDelay={label.length > 22 ? 0 : 1500}
           label={label}
@@ -307,23 +332,6 @@ const FilterCheckbox = ({
             >
               {label || <span className="fst-italic">(empty)</span>}
             </Text>
-            {showLogCounts && (
-              <FilterLogCount
-                count={logCount}
-                loading={isCountLoading}
-                partial={isCountPartial}
-                error={countError}
-                countedTo={countedTo}
-                testId={`filter-count-${columnName}-${label}`}
-              />
-            )}
-            {percentage != null && (
-              <FilterPercentage
-                percentage={percentage}
-                isLoading={isPercentageLoading}
-                data-testid={`filter-distribution-${columnName}-${label}`}
-              />
-            )}
           </Group>
         </Tooltip>
       </Group>
@@ -356,6 +364,31 @@ const FilterCheckbox = ({
           aria-label={isPinnedAny ? 'Unpin value' : 'Pin value'}
         />
       </div>
+      <Group
+        className={classes.filterNumbers}
+        gap="xs"
+        wrap="nowrap"
+        justify="flex-end"
+        onClick={() => onChange?.(!value)}
+      >
+        {showLogCounts && (
+          <FilterLogCount
+            count={logCount}
+            loading={isCountLoading}
+            partial={isCountPartial}
+            error={countError}
+            countedTo={countedTo}
+            testId={`filter-count-${columnName}-${label}`}
+          />
+        )}
+        {percentage != null && (
+          <FilterPercentage
+            percentage={percentage}
+            isLoading={isPercentageLoading}
+            data-testid={`filter-distribution-${columnName}-${label}`}
+          />
+        )}
+      </Group>
       <PinShareIndicator
         personalPinned={pinned}
         sharedPinned={sharedPinned ?? false}
@@ -463,6 +496,8 @@ export type FilterGroupProps = {
   isLive?: boolean;
   onRangeChange?: (range: { min: number; max: number }) => void;
   distributionKey?: string;
+  /** Values are log levels, shown with the timeline's colors. */
+  isSeverityField?: boolean;
 };
 
 /**
@@ -488,6 +523,7 @@ const FilterGroupBody = ({
   chartConfig,
   isLive,
   distributionKey,
+  isSeverityField,
   showDistributions,
   showLogCounts,
   onDistributionError,
@@ -510,6 +546,7 @@ const FilterGroupBody = ({
   chartConfig: BuilderChartConfigWithDateRange;
   isLive?: boolean;
   distributionKey?: string;
+  isSeverityField?: boolean;
   showDistributions: boolean;
   showLogCounts: boolean;
   onDistributionError: () => void;
@@ -614,6 +651,11 @@ const FilterGroupBody = ({
     enabled: showLogCounts,
     isLive,
   });
+
+  const maxLogCount = useMemo(
+    () => Math.max(0, ...Array.from(logCounts?.values() ?? [], Number)),
+    [logCounts],
+  );
 
   const displayedItemLimit = shouldShowMore
     ? SHOW_MORE_MAX_VALUES_DISPLAYED
@@ -814,6 +856,14 @@ const FilterGroupBody = ({
           isCountPartial={isCountsPartial}
           countError={!!countsError}
           countedTo={countedTo}
+          countShare={
+            maxLogCount > 0
+              ? Number(logCounts?.get(String(option.value)) ?? 0) / maxLogCount
+              : undefined
+          }
+          severityColor={
+            isSeverityField ? logLevelColor(option.label) : undefined
+          }
           percentage={
             showDistributions && distributionData
               ? (distributionData.get(option.value.toString()) ?? 0)
@@ -822,12 +872,7 @@ const FilterGroupBody = ({
         />
       ))}
       {optionsLoading ? (
-        <Group m={6} gap="xs">
-          <Loader size={12} color="gray" />
-          <Text c="dimmed" size="xs">
-            Loading...
-          </Text>
-        </Group>
+        <FilterSkeleton rows={3} label="Loading values" />
       ) : displayedOptions.length === 0 ? (
         <Group m={6} gap="xs">
           <Text c="dimmed" size="xs">
@@ -1052,6 +1097,7 @@ export const FilterGroup = ({
   chartConfig,
   isLive,
   distributionKey,
+  isSeverityField,
   onRangeChange,
 }: FilterGroupProps) => {
   const [isExpanded, setExpanded] = useState(isDefaultExpanded ?? false);
@@ -1120,6 +1166,7 @@ export const FilterGroup = ({
               p="0"
               pr="xxxs"
               data-testid="filter-group-control"
+              {...{ [FILTER_NAV_ATTRIBUTE]: 'field' }}
               style={{ overflow: 'hidden' }}
               classNames={{
                 chevron: 'm-0',
@@ -1201,6 +1248,7 @@ export const FilterGroup = ({
                   chartConfig={chartConfig}
                   isLive={isLive}
                   distributionKey={distributionKey}
+                  isSeverityField={isSeverityField}
                   showDistributions={queryEnabled && showDistributions}
                   showLogCounts={queryEnabled && showLogCounts}
                   onDistributionError={onDistributionError}
@@ -1262,6 +1310,8 @@ const DBSearchPageFiltersComponent = ({
     [_setFilterValue],
   );
   const { data: source } = useSource({ id: sourceId });
+  const severityField =
+    source?.kind === SourceKind.Log ? source.severityTextExpression : undefined;
   const sourceTableConnection = tcFromSource(source);
   const { data: jsonColumns } = useJsonColumns(sourceTableConnection);
   const { data: columns } = useColumns({
@@ -1554,6 +1604,12 @@ const DBSearchPageFiltersComponent = ({
       return aIsPk && !bIsPk ? -1 : bIsPk && !aIsPk ? 1 : 0;
     });
 
+    // Severity explains the timeline's colors, so it leads the fields.
+    _facets.sort(
+      (a, b) =>
+        Number(b.key === severityField) - Number(a.key === severityField),
+    );
+
     // prioritize facets that are pinned (either personal or shared)
     _facets.sort((a, b) => {
       const aPinned = isFieldPinned(a.key) || isSharedFieldPinned(a.key);
@@ -1591,6 +1647,7 @@ const DBSearchPageFiltersComponent = ({
       : _facets;
   }, [
     normalizedFacetsWithPinnedValues,
+    severityField,
     filterState,
     tableMetadata,
     isFieldPinned,
@@ -1715,8 +1772,82 @@ const DBSearchPageFiltersComponent = ({
         isSharedFieldPinned: isSharedFieldPinned(key),
       });
 
+      const renderField = (facet: (typeof nonGrouped)[number]) => {
+        const facetSqlKey = toQuotedClickHouseKeyExpression(
+          facet.key,
+          knownColumns,
+        );
+        return (
+          <FilterGroup
+            key={`${keyPrefix}${facet.key}`}
+            summarySourceId={
+              source?.kind === SourceKind.Log ? sourceId : undefined
+            }
+            data-testid={`${keyPrefix}filter-group-${facet.key}`}
+            name={cleanedFacetName(facet.key)}
+            distributionKey={facetSqlKey}
+            isSeverityField={facet.key === severityField}
+            showFilterCounts={showFilterCounts}
+            showLogCounts={showLogCounts}
+            queryEnabled={enabled}
+            options={facet.value.map(value => ({
+              value,
+              label: value.toString(),
+            }))}
+            optionsLoading={
+              isFacetsLoading ||
+              (isFacetsFetching &&
+                expandedFacetKeys[0] === facet.key &&
+                facet.value.length === 0)
+            }
+            selectedValues={
+              getFilterStateEntry(filterState, facet.key) ?? {
+                included: new Set(),
+                excluded: new Set(),
+              }
+            }
+            onChange={value => setFilterValue(facet.key, value)}
+            onClearClick={() => clearFilter(facet.key)}
+            onOnlyClick={value => setFilterValue(facet.key, value, 'only')}
+            onExcludeClick={value =>
+              setFilterValue(facet.key, value, 'exclude')
+            }
+            valuePins={makeValuePins(facet.key)}
+            fieldPins={makeFieldPins(facet.key)}
+            onColumnToggle={
+              onColumnToggle ? () => onColumnToggle(facetSqlKey) : undefined
+            }
+            isColumnDisplayed={displayedColumns?.includes(facetSqlKey)}
+            onLoadMore={loadMoreFacetsForKey}
+            onExpand={() => handleFacetExpand(facet.key)}
+            loadMoreLoading={loadMoreLoadingKeys.has(facet.key)}
+            hasLoadedMore={extraFacetKeys.has(facet.key)}
+            isDefaultExpanded={(() => {
+              const entry = getFilterStateEntry(filterState, facet.key);
+              return (
+                forceExpanded ??
+                (isFieldPrimary(tableMetadata, facet.key) ||
+                  facet.key === severityField ||
+                  isFieldPinned(facet.key) ||
+                  isSharedFieldPinned(facet.key) ||
+                  (entry != null &&
+                    (entry.included.size > 0 ||
+                      entry.excluded.size > 0 ||
+                      entry.range != null)))
+              );
+            })()}
+            chartConfig={chartConfig}
+            isLive={isLive}
+            onRangeChange={range => setFilterRange(facet.key, range)}
+          />
+        );
+      };
+
       return (
         <>
+          {nonGrouped
+            .filter(facet => facet.key === severityField)
+            .map(renderField)}
           {grouped.map(group => (
             <NestedFilterGroup
               key={`${keyPrefix}${group.key}`}
@@ -1798,74 +1929,9 @@ const DBSearchPageFiltersComponent = ({
               isLive={isLive}
             />
           ))}
-          {nonGrouped.map(facet => {
-            const facetSqlKey = toQuotedClickHouseKeyExpression(
-              facet.key,
-              knownColumns,
-            );
-            return (
-              <FilterGroup
-                key={`${keyPrefix}${facet.key}`}
-                summarySourceId={
-                  source?.kind === SourceKind.Log ? sourceId : undefined
-                }
-                data-testid={`${keyPrefix}filter-group-${facet.key}`}
-                name={cleanedFacetName(facet.key)}
-                distributionKey={facetSqlKey}
-                showFilterCounts={showFilterCounts}
-                showLogCounts={showLogCounts}
-                queryEnabled={enabled}
-                options={facet.value.map(value => ({
-                  value,
-                  label: value.toString(),
-                }))}
-                optionsLoading={
-                  isFacetsLoading ||
-                  (isFacetsFetching &&
-                    expandedFacetKeys[0] === facet.key &&
-                    facet.value.length === 0)
-                }
-                selectedValues={
-                  getFilterStateEntry(filterState, facet.key) ?? {
-                    included: new Set(),
-                    excluded: new Set(),
-                  }
-                }
-                onChange={value => setFilterValue(facet.key, value)}
-                onClearClick={() => clearFilter(facet.key)}
-                onOnlyClick={value => setFilterValue(facet.key, value, 'only')}
-                onExcludeClick={value =>
-                  setFilterValue(facet.key, value, 'exclude')
-                }
-                valuePins={makeValuePins(facet.key)}
-                fieldPins={makeFieldPins(facet.key)}
-                onColumnToggle={
-                  onColumnToggle ? () => onColumnToggle(facetSqlKey) : undefined
-                }
-                isColumnDisplayed={displayedColumns?.includes(facetSqlKey)}
-                onLoadMore={loadMoreFacetsForKey}
-                onExpand={() => handleFacetExpand(facet.key)}
-                loadMoreLoading={loadMoreLoadingKeys.has(facet.key)}
-                hasLoadedMore={extraFacetKeys.has(facet.key)}
-                isDefaultExpanded={(() => {
-                  const entry = getFilterStateEntry(filterState, facet.key);
-                  return (
-                    forceExpanded ??
-                    (isFieldPrimary(tableMetadata, facet.key) ||
-                      isFieldPinned(facet.key) ||
-                      isSharedFieldPinned(facet.key) ||
-                      (entry != null &&
-                        (entry.included.size > 0 ||
-                          entry.excluded.size > 0 ||
-                          entry.range != null)))
-                  );
-                })()}
-                chartConfig={chartConfig}
-                isLive={isLive}
-                onRangeChange={range => setFilterRange(facet.key, range)}
-              />
-            );
-          })}
+          {nonGrouped
+            .filter(facet => facet.key !== severityField)
+            .map(renderField)}
         </>
       );
     },
@@ -1899,13 +1965,18 @@ const DBSearchPageFiltersComponent = ({
       knownColumns,
       extraFacetKeys,
       visibleFieldSearch,
+      severityField,
       source?.kind,
       sourceId,
     ],
   );
 
   return (
-    <Box className={classes.filtersPanel} style={{ width: `${size}%` }}>
+    <Box
+      className={classes.filtersPanel}
+      style={{ width: `${size}%` }}
+      onKeyDownCapture={handleFilterKeyDown}
+    >
       <div className={resizeStyles.resizeHandle} onMouseDown={startResize} />
       <ScrollArea
         h="100%"
@@ -2159,15 +2230,13 @@ const DBSearchPageFiltersComponent = ({
                       />
                     )}
 
-                  {isFacetsLoading ? (
-                    <Flex align="center" justify="center">
-                      <Loader size="xs" color="gray" />
-                    </Flex>
-                  ) : (
-                    shownFacets.length === 0 && (
-                      <Text size="xxs">No filters available</Text>
-                    )
-                  )}
+                  {!enabled || isFacetsLoading
+                    ? shownFacets.length === 0 && (
+                        <FilterSkeleton rows={8} label="Loading fields" />
+                      )
+                    : shownFacets.length === 0 && (
+                        <Text size="xxs">No filters available</Text>
+                      )}
                   {/* Show facets even when loading to ensure pinned filters are visible while loading */}
                   <TextInput
                     size="xs"

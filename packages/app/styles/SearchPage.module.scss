@@ -73,7 +73,7 @@
 .filterCheckbox {
   width: 100%;
   display: grid;
-  grid-template-columns: 1fr 13px;
+  grid-template-columns: minmax(0, 1fr) auto auto 13px;
   padding: 4px 6px;
   justify-content: space-between;
   align-items: center;
@@ -85,19 +85,43 @@
     opacity: 0.8;
   }
 
-  .filterActions {
+  > * {
+    position: relative;
+  }
+
+  .countShare {
     position: absolute;
-    right: 0;
-    top: 0;
-    bottom: 0;
+    inset-block: 2px;
+    left: 0;
+    min-width: 2px;
+    border-radius: 3px;
+    background-color: var(--color-bg-muted);
+    transition: width 0.3s ease-out;
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+    }
+  }
+
+  .severityDot {
+    flex-shrink: 0;
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+  }
+
+  .filterNumbers {
+    grid-column: 3;
+    text-align: right;
+  }
+
+  /* Actions take their room from the label so the numbers never move. */
+  .filterActions {
+    grid-column: 2;
     display: none;
-    z-index: 1;
-    backdrop-filter: blur(4px);
-    border-radius: 4px;
     align-items: center;
     padding: 0 4px;
     gap: 4px;
-    background-color: var(--color-bg-body);
 
     .textButton {
       padding: 2px 4px;
@@ -113,6 +137,11 @@
         color: var(--color-text);
       }
     }
+  }
+
+  &:has(input:focus-visible) {
+    outline: 2px solid var(--color-chart-info);
+    outline-offset: -2px;
   }
 
   &:hover,

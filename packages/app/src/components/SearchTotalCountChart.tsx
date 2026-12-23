@@ -1,16 +1,20 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import {
   filterColumnMetaByType,
   JSDataType,
   ResponseJSON,
 } from '@hyperdx/common-utils/dist/clickhouse';
-import { BuilderChartConfigWithDateRange } from '@hyperdx/common-utils/dist/types';
-import { Text } from '@mantine/core';
-import { keepPreviousData } from '@tanstack/react-query';
+import {
+  BuilderChartConfigWithDateRange,
+  ChartConfigWithOptDateRange,
+} from '@hyperdx/common-utils/dist/types';
+import { Button, Group, Text } from '@mantine/core';
 
 import api from '@/api';
 import { convertToTimeChartConfig } from '@/ChartUtils';
 import { useQueriedChartConfig } from '@/hooks/useChartConfig';
+import { useFormatTime } from '@/useFormatTime';
+import { isSameSlidingSearch } from '@/utils/sameSearch';
 
 function inferCountColumn(meta: ResponseJSON['meta'] | undefined): string {
   if (!meta) return 'count()';
@@ -30,11 +34,13 @@ export function useSearchTotalCount(
   {
     disableQueryChunking,
     enableParallelQueries,
+    chunkTimeBudgetMs,
     enabled = true,
   }: {
     enabled?: boolean;
     disableQueryChunking?: boolean;
     enableParallelQueries?: boolean;
+    chunkTimeBudgetMs?: number;
   } = {},
 ) {
   const { data: me, isLoading: isLoadingMe } = api.useMe();
@@ -49,6 +55,8 @@ export function useSearchTotalCount(
     isLoading,
     isError,
     error,
+    isPlaceholderData,
+    refetch,
   } = useQueriedChartConfig(queriedConfig, {
     queryKey: [
       queryKeyPrefix,
@@ -62,8 +70,17 @@ export function useSearchTotalCount(
     ],
     staleTime: 1000 * 60 * 5,
     refetchOnWindowFocus: false,
-    placeholderData: keepPreviousData, // no need to flash loading state when in live tail
+    // Live updates keep the last total instead of flashing a loading state.
+    placeholderData: (previous, previousQuery) =>
+      isSameSlidingSearch(
+        // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion
+        previousQuery?.queryKey[1] as ChartConfigWithOptDateRange | undefined,
+        queriedConfig,
+      )
+        ? previous
+        : undefined,
     enableQueryChunking: true,
+    chunkTimeBudgetMs,
     enableParallelQueries:
       enableParallelQueries && me?.team?.parallelizeWhenPossible,
     enabled: enabled && !isLoadingMe,
@@ -85,6 +102,10 @@ export function useSearchTotalCount(
     isError,
     error,
     isTotalCountComplete,
+    isPlaceholderData,
+    countedFrom: totalCountData?.countedFrom,
+    pauseReason: totalCountData?.pauseReason,
+    refetch,
   };
 }
 
@@ -93,6 +114,8 @@ export default function SearchTotalCountChart({
   queryKeyPrefix,
   disableQueryChunking,
   enableParallelQueries,
+  chunkTimeBudgetMs,
+  onFirstCount,
   enabled = true,
 }: {
   config: BuilderChartConfigWithDateRange;
@@ -100,28 +123,75 @@ export default function SearchTotalCountChart({
   enabled?: boolean;
   disableQueryChunking?: boolean;
   enableParallelQueries?: boolean;
+  chunkTimeBudgetMs?: number;
+  /** Called once part of the current range has been counted. */
+  onFirstCount?: () => void;
 }) {
-  const { totalCount, isLoading, isError } = useSearchTotalCount(
-    config,
-    queryKeyPrefix,
-    {
-      disableQueryChunking,
-      enableParallelQueries,
-      enabled,
-    },
-  );
+  const formatTime = useFormatTime();
+  const {
+    totalCount,
+    isLoading,
+    isError,
+    isTotalCountComplete,
+    isPlaceholderData,
+    countedFrom,
+    pauseReason,
+    refetch,
+  } = useSearchTotalCount(config, queryKeyPrefix, {
+    disableQueryChunking,
+    enableParallelQueries,
+    chunkTimeBudgetMs,
+    enabled,
+  });
+
+  const hasCount =
+    !isPlaceholderData && (isTotalCountComplete || countedFrom != null);
+  useEffect(() => {
+    if (hasCount) onFirstCount?.();
+  }, [hasCount, onFirstCount]);
+
+  const isPartial = !isTotalCountComplete && countedFrom != null;
 
   return (
-    <Text data-testid="search-total-count" size="xs" lh="normal">
-      {!enabled || isLoading ? (
-        <span className="effect-pulse">&middot;&middot;&middot; Results</span>
-      ) : isError ? (
-        'Count unavailable'
-      ) : totalCount !== null ? (
-        `${totalCount?.toLocaleString()} Results`
-      ) : (
-        '0 Results'
+    <Group gap="xs" wrap="nowrap">
+      <Text
+        data-testid="search-total-count"
+        size="xs"
+        lh="normal"
+        style={{ fontVariantNumeric: 'tabular-nums' }}
+      >
+        {isError ? (
+          'Count unavailable'
+        ) : !enabled ||
+          isLoading ||
+          totalCount == null ||
+          (!isTotalCountComplete && !isPartial) ? (
+          <span className="effect-pulse">Counting results…</span>
+        ) : isPartial && totalCount === 0 ? (
+          'No matches yet'
+        ) : (
+          `${isPartial ? '≥ ' : ''}${totalCount.toLocaleString()} Results`
+        )}
+      </Text>
+      {isPartial && !isError && (
+        <Text size="xs" lh="normal" c="var(--color-text-muted)" role="status">
+          {pauseReason === 'error'
+            ? 'Counting stopped at '
+            : pauseReason
+              ? 'Counted back to '
+              : 'Counting back · reached '}
+          {formatTime(countedFrom, { format: 'short' })}
+        </Text>
       )}
-    </Text>
+      {(isError || (isPartial && pauseReason)) && (
+        <Button
+          variant="secondary"
+          size="compact-xs"
+          onClick={() => void refetch()}
+        >
+          {isError || pauseReason === 'error' ? 'Retry' : 'Continue counting'}
+        </Button>
+      )}
+    </Group>
   );
 }
