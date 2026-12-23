@@ -524,7 +524,9 @@ describe('FilterGroup', () => {
       <FilterGroup {...defaultProps} options={[]} optionsLoading />,
     );
 
-    expect(screen.getByText('Loading...')).toBeInTheDocument();
+    expect(
+      screen.getByRole('status', { name: 'Loading values' }),
+    ).toBeInTheDocument();
     expect(screen.queryByText('No options found')).not.toBeInTheDocument();
   });
 

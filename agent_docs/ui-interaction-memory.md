@@ -519,6 +519,31 @@ worked; the 4.8 MB download completed; multiline and literal HTML previews
 remained bounded; keyboard focus reached the error region. This is component
 fixture verification, not authenticated full-app or deployed verification.
 
+## Search loading and filter navigation — 2026-12-23
+
+**Symptom.** Log searches looked empty while loading. The timeline and total
+waited for the first rows, ranges over six hours showed only "Load chart", and
+the timeline said "No data found within time range." before any count finished.
+Uncounted time was drawn as empty buckets, which read as zero logs.
+
+**Cause.** `useInitialResultsGate` held the timeline, total and filters until
+rows arrived; `histogramDeferred` blocked long ranges.
+
+**Change.** In results mode the timeline and total start with the rows. Ranges
+over `AUTO_HISTOGRAM_MAX_HOURS` use `scanWithinBudget`: one query at a time,
+newest first, paused after 30 seconds, resumed by "Continue counting". Uncounted
+time is shaded. Filters are released by the first rows or the first count.
+Pattern mode keeps "Load chart". Dashboards keep their existing loading state.
+
+**Evidence (local browser, headless Chromium, synthetic logs, simulated
+latency, uncommitted work on `1e8be23b`).** Pause, continue and retry after a
+failed query each ended on the database's own count for the range. Arrow keys,
+Enter, hover, no-match, live, dark and light states were exercised. Unit tests
+cover window contiguity, resume and splitting on limit errors.
+
+**Not verified.** The deployed app, production data volumes, screen readers and
+the added ClickHouse load from starting long counts automatically.
+
 ## Installed workflow
 
 - Shared skill: `~/.agents/skills/hyperdx-ui-regression-memory/SKILL.md`.

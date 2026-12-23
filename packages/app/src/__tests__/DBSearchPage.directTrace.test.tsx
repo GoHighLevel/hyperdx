@@ -410,18 +410,12 @@ describe('DBSearchPage direct trace flow', () => {
       screen.getByRole('button', { name: 'Add filter' }),
     ).toBeInTheDocument();
     expect(screen.getByTestId('independent-row-results')).toBeVisible();
-    act(() => latestRowTableProps?.onInitialResultsReady());
-
-    if (rangeHours === 7) {
-      expect(latestCountProps?.enabled).toBe(false);
-      expect(latestHistogramProps?.enabled ?? false).toBe(false);
-      act(() => screen.getByRole('button', { name: 'Load chart' }).click());
-    } else {
-      expect(screen.queryByRole('button', { name: 'Load chart' })).toBeNull();
-    }
-
+    expect(screen.queryByRole('button', { name: 'Load chart' })).toBeNull();
     await waitFor(() => expect(latestHistogramProps?.enabled).toBe(true));
     expect(latestCountProps?.enabled).toBe(true);
+    const budget = rangeHours === 7 ? expect.any(Number) : undefined;
+    expect(latestHistogramProps?.chunkTimeBudgetMs).toEqual(budget);
+    expect(latestCountProps?.chunkTimeBudgetMs).toEqual(budget);
   });
 
   it('shows the incident guide to log-search users without a query action', async () => {
@@ -444,37 +438,27 @@ describe('DBSearchPage direct trace flow', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('defers the histogram and its shared count for long log searches', async () => {
+  it('starts a long log histogram within a budget and shares it with the count', async () => {
     mockDirectTraceId = null;
     mockRangeHours = 7;
     mockSearchedConfig = { ...mockSearchedConfig, source: 'log-source' };
     window.history.pushState({}, '', '/search?source=log-source');
-    const view = renderWithMantine(<DBSearchPage />);
+    renderWithMantine(<DBSearchPage />);
 
     expect(await screen.findByTestId('independent-row-results')).toBeVisible();
-    act(() => latestRowTableProps?.onInitialResultsReady());
-    expect(latestCountProps?.enabled).toBe(false);
-    expect(latestHistogramProps?.enabled ?? false).toBe(false);
-    const loadChart = screen.getByRole('button', { name: 'Load chart' });
-    act(() => loadChart.click());
     await waitFor(() => expect(latestHistogramProps?.enabled).toBe(true));
     expect(latestCountProps?.enabled).toBe(true);
-
-    mockSearchedConfig = {
-      ...mockSearchedConfig,
-      where: 'deployment_name:other',
-    };
-    view.rerender(
-      <MantineProvider>
-        <DBSearchPage />
-      </MantineProvider>,
+    expect(latestHistogramProps?.chunkTimeBudgetMs).toEqual(expect.any(Number));
+    expect(latestCountProps?.chunkTimeBudgetMs).toBe(
+      latestHistogramProps?.chunkTimeBudgetMs,
     );
-    act(() => latestRowTableProps?.onInitialResultsReady());
-    expect(screen.getByRole('button', { name: 'Load chart' })).toBeVisible();
-    expect(latestCountProps?.enabled).toBe(false);
+    expect(latestCountProps?.queryKeyPrefix).toBe(
+      latestHistogramProps?.queryKeyPrefix,
+    );
+    expect(latestCountProps?.config).toBe(latestHistogramProps?.config);
   });
 
-  it('prioritizes the first log page and leaves results mounted when background counts fail', async () => {
+  it('starts the first log page and histogram together and leaves results mounted when counts fail', async () => {
     mockDirectTraceId = null;
     mockSearchedConfig = { ...mockSearchedConfig, source: 'log-source' };
     window.history.pushState({}, '', '/search?source=log-source');
@@ -486,9 +470,6 @@ describe('DBSearchPage direct trace flow', () => {
       ),
     );
     expect(latestRowTableProps?.enabled).toBe(true);
-    expect(latestCountProps?.enabled).toBe(false);
-    expect(latestHistogramProps?.enabled).toBe(false);
-    act(() => latestRowTableProps?.onInitialResultsReady());
     await waitFor(() => expect(latestCountProps?.enabled).toBe(true));
     expect(latestHistogramProps?.enabled).toBe(true);
     expect(screen.getByRole('alert')).toHaveTextContent('Count failed');
@@ -502,7 +483,8 @@ describe('DBSearchPage direct trace flow', () => {
         <DBSearchPage />
       </MantineProvider>,
     );
-    await waitFor(() => expect(latestCountProps?.enabled).toBe(false));
+    await waitFor(() => expect(latestCountProps?.enabled).toBe(true));
+    expect(screen.getByTestId('independent-row-results')).toBeInTheDocument();
     mockCountFailure = false;
   });
 

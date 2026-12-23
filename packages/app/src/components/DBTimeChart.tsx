@@ -8,6 +8,7 @@ import React, {
   useState,
 } from 'react';
 import { add, differenceInSeconds } from 'date-fns';
+import { ReferenceArea } from 'recharts';
 import {
   convertGranularityToSeconds,
   getAlignedDateRange,
@@ -49,6 +50,7 @@ import { useQueriedChartConfig } from '@/hooks/useChartConfig';
 import { useMVOptimizationExplanation } from '@/hooks/useMVOptimizationExplanation';
 import { useChartNumberFormats, useSource } from '@/source';
 import type { NumberFormat } from '@/types';
+import { isSameSlidingSearch } from '@/utils/sameSearch';
 
 import ChartContainer from './charts/ChartContainer';
 import ChartErrorState, {
@@ -58,6 +60,7 @@ import DateRangeIndicator from './charts/DateRangeIndicator';
 import DisplaySwitcher from './charts/DisplaySwitcher';
 import HiddenSeriesIndicator from './charts/HiddenSeriesIndicator';
 import MVOptimizationIndicator from './MaterializedViews/MVOptimizationIndicator';
+import TimelineSkeleton from './TimelineSkeleton';
 
 /** A single group column / value pair decoded from a chart series key. */
 export type SeriesGroupFilter = { column: string; value: string };
@@ -316,6 +319,13 @@ type DBTimeChartComponentProps = {
   showDateRangeIndicator?: boolean;
   errorVariant?: ChartErrorStateVariant;
   /**
+   * Show how far a newest-first count has reached: a placeholder before the
+   * first bars and shading over the time that has not been counted yet.
+   */
+  showCountProgress?: boolean;
+  /** See `chunkTimeBudgetMs` in useQueriedChartConfig. */
+  chunkTimeBudgetMs?: number;
+  /**
    * Called when the user clicks "Focus" on a series in the drill-down menu,
    * with the group-column filters decoded from that series. When provided, the
    * consumer owns focus behavior — e.g. the search page applies these as search
@@ -348,6 +358,8 @@ function DBTimeChartComponent({
   showMVOptimizationIndicator = true,
   showDateRangeIndicator = true,
   errorVariant,
+  showCountProgress = false,
+  chunkTimeBudgetMs,
   onFocusSeries,
 }: DBTimeChartComponentProps) {
   const [selectedSeriesSet, setSelectedSeriesSet] = useState<Set<string>>(
@@ -472,7 +484,17 @@ function DBTimeChartComponent({
 
   const { data, isLoading, isError, error, isPlaceholderData, isSuccess } =
     useQueriedChartConfig(queriedConfig, {
-      placeholderData: (prev: any) => prev,
+      placeholderData: (prev, prevQuery) =>
+        !showCountProgress ||
+        isSameSlidingSearch(
+          // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion
+          prevQuery?.queryKey[1] as ChartConfigWithDateRange | undefined,
+          queriedConfig,
+        )
+          ? prev
+          : undefined,
+      ...(showCountProgress ? { staleTime: 1000 * 60 * 5 } : {}),
+      chunkTimeBudgetMs,
       queryKey: [
         queryKeyPrefix,
         queriedConfig,
@@ -967,9 +989,43 @@ function DBTimeChartComponent({
     loadAllHandler,
   ]);
 
+  const countedFrom =
+    showCountProgress && data && !data.isComplete
+      ? data.countedFrom
+      : undefined;
+  const uncountedArea = useMemo(() => {
+    if (countedFrom == null) return null;
+    // Bars are centred on their bucket start, so the edge sits half a bucket back.
+    const halfBucket = convertGranularityToSeconds(granularity) / 2;
+    return (
+      <ReferenceArea
+        x1={dateRange[0].getTime() / 1000 - 2 * halfBucket}
+        x2={countedFrom.getTime() / 1000 - halfBucket}
+        ifOverflow="hidden"
+        fill="var(--color-bg-muted)"
+        fillOpacity={0.7}
+        className={data?.pauseReason ? undefined : 'effect-pulse'}
+        label={{
+          value: data?.pauseReason ? 'Not counted' : 'Counting…',
+          fill: 'var(--color-text-muted)',
+          fontSize: 11,
+        }}
+      />
+    );
+  }, [countedFrom, data?.pauseReason, dateRange, granularity]);
+  const isAwaitingFirstBars =
+    showCountProgress &&
+    !isError &&
+    !resultFormattingError &&
+    graphResults.length === 0 &&
+    !data?.isComplete &&
+    !data?.pauseReason;
+
   return (
     <ChartContainer title={title} toolbarItems={toolbarItemsMemo}>
-      {isLoading && !data ? (
+      {isAwaitingFirstBars ? (
+        <TimelineSkeleton />
+      ) : isLoading && !data ? (
         <div className="d-flex h-100 w-100 align-items-center justify-content-center text-muted">
           Loading Chart Data...
         </div>
@@ -986,7 +1042,9 @@ function DBTimeChartComponent({
         />
       ) : graphResults.length === 0 ? (
         <div className="d-flex h-100 w-100 align-items-center justify-content-center text-muted">
-          No data found within time range.
+          {countedFrom
+            ? 'No matches in the time counted so far.'
+            : 'No data found within time range.'}
         </div>
       ) : (
         <>
@@ -1018,13 +1076,24 @@ function DBTimeChartComponent({
             graphResults={graphResults}
             isClickActive={activeClickPayload}
             lineData={lineData}
-            isLoading={isLoadingOrPlaceholder}
+            isLoading={
+              showCountProgress ? isPlaceholderData : isLoadingOrPlaceholder
+            }
             logReferenceTimestamp={logReferenceTimestamp}
             axisNumberFormat={axisNumberFormat}
             fallbackNumberFormat={queriedConfig.numberFormat}
             tooltipNumberFormatsByKey={formatByColumn}
             onTimeRangeSelect={onTimeRangeSelect}
-            referenceLines={referenceLines}
+            referenceLines={
+              uncountedArea ? (
+                <>
+                  {uncountedArea}
+                  {referenceLines}
+                </>
+              ) : (
+                referenceLines
+              )
+            }
             annotations={annotations}
             setIsClickActive={setPinnedPayload}
             refreshClickActive={refreshPinnedPayload}
@@ -1037,6 +1106,10 @@ function DBTimeChartComponent({
             granularity={granularity}
             dateRangeEndInclusive={queriedConfig.dateRangeEndInclusive}
             fitYAxisToData={queriedConfig.fitYAxisToData}
+            showDatesOnAxis={
+              showCountProgress &&
+              differenceInSeconds(dateRange[1], dateRange[0]) > 24 * 60 * 60
+            }
           />
         </>
       )}
