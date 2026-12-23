@@ -1,17 +1,58 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import cx from 'classnames';
-import Fuse from 'fuse.js';
-import { Loader, Popover, Textarea, UnstyledButton } from '@mantine/core';
+import {
+  ActionIcon,
+  Loader,
+  Popover,
+  Textarea,
+  Tooltip,
+  UnstyledButton,
+} from '@mantine/core';
+import { IconMessageCode } from '@tabler/icons-react';
 
-import type { TokenInfo } from '@/hooks/useAutoCompleteOptions';
+import {
+  type TokenInfo,
+  tokenizeAtCursor,
+} from '@/hooks/useAutoCompleteOptions';
 import { useQueryHistory } from '@/utils';
 
 import InputLanguageSwitch from './InputLanguageSwitch';
+import {
+  getOverlayTextRect,
+  syncLuceneCommentOverlay,
+} from './luceneCommentOverlay';
+import { toggleLuceneLineComments } from './queryComments';
+import { type Suggestion, SuggestionRow } from './SuggestionRow';
 
 import styles from './AutocompleteInput.module.scss';
 
+const MAX_ROWS = 12;
+
+/**
+ * Match a value independently of its quoting: level:err and level:"err both
+ * suggest level:"error". Keep insertion text escaped.
+ */
+function unquote(text: string) {
+  return (
+    text
+      .replace(/^"/, '')
+      // A closing quote can follow pairs of escaped backslashes.
+      .replace(/(^|[^\\])((?:\\\\)*)"$/, '$1$2')
+      .replace(/\\(.)/gs, '$1')
+  );
+}
+
 export default function AutocompleteInput({
   inputRef,
+  onCursorChange,
+  onFocusChange,
   value,
   onChange,
   placeholder = 'Search your events for anything...',
@@ -30,9 +71,13 @@ export default function AutocompleteInput({
   language,
   onSubmit,
   queryHistoryType,
+  enableCommentToggle = false,
+  minRows = 1,
   'data-testid': dataTestId,
 }: {
   inputRef: React.RefObject<HTMLTextAreaElement | null>;
+  onCursorChange?: (position: number) => void;
+  onFocusChange?: (focused: boolean) => void;
   value?: string;
   onChange: (value: string) => void;
   onSubmit?: () => void;
@@ -52,23 +97,44 @@ export default function AutocompleteInput({
   onLanguageChange?: (language: 'sql' | 'lucene') => void;
   language?: 'sql' | 'lucene';
   queryHistoryType?: string;
+  enableCommentToggle?: boolean;
+  /** Rows shown even when the query is shorter. */
+  minRows?: number;
   'data-testid'?: string;
 }) {
-  const suggestionsLimit = 10;
+  const suggestionsLimit = 100;
+  const suggestionsId = useId();
 
   const [isSearchInputFocused, _setIsSearchInputFocused] = useState(false);
   const [isInputDropdownOpen, setIsInputDropdownOpen] = useState(false);
   const setIsSearchInputFocused = useCallback(
     (state: boolean) => {
       _setIsSearchInputFocused(state);
+      onFocusChange?.(state);
       setIsInputDropdownOpen(state);
     },
-    [_setIsSearchInputFocused],
+    [_setIsSearchInputFocused, onFocusChange],
   );
   const [rightSectionWidth, setRightSectionWidth] = useState<number | 'auto'>(
     'auto',
   );
   const [inputWidth, setInputWidth] = useState<number>(720);
+  const commentOverlayRef = useRef<HTMLPreElement>(null);
+
+  const syncCommentOverlay = useCallback(() => {
+    if (inputRef.current && commentOverlayRef.current) {
+      syncLuceneCommentOverlay(inputRef.current, commentOverlayRef.current);
+    }
+  }, [inputRef]);
+  useLayoutEffect(() => {
+    if (enableCommentToggle) syncCommentOverlay();
+  }, [enableCommentToggle, value, size, rightSectionWidth, syncCommentOverlay]);
+  useLayoutEffect(() => {
+    if (!enableCommentToggle || !inputRef.current) return;
+    const observer = new ResizeObserver(syncCommentOverlay);
+    observer.observe(inputRef.current);
+    return () => observer.disconnect();
+  }, [enableCommentToggle, inputRef, syncCommentOverlay]);
 
   const [selectedAutocompleteIndex, setSelectedAutocompleteIndex] =
     useState(-1);
@@ -93,15 +159,9 @@ export default function AutocompleteInput({
     queryHistoryList.length > 0 &&
     queryHistoryType;
 
-  const fuse = useMemo(
-    () =>
-      new Fuse(autocompleteOptions ?? [], {
-        keys: ['value'],
-        threshold: 0,
-        ignoreLocation: true,
-      }),
-    [autocompleteOptions],
-  );
+  const tokenPrefix = tokenInfo?.prefix ?? '';
+  const colonIndex = tokenPrefix.indexOf(':');
+  const completingValue = colonIndex >= 0;
 
   /**
    * The `$var` fragment being typed at the end of the token, if any. A
@@ -109,8 +169,8 @@ export default function AutocompleteInput({
    * so `ServiceName:$sv` can become `ServiceName:$svc` instead of just `$svc`.
    */
   const variableFragment = useMemo(
-    () => tokenInfo?.token.match(/\$[A-Za-z0-9_]*$/)?.[0],
-    [tokenInfo],
+    () => tokenPrefix.match(/\$[A-Za-z0-9_]*$/)?.[0],
+    [tokenPrefix],
   );
 
   const suggestedVariables = useMemo(() => {
@@ -120,26 +180,89 @@ export default function AutocompleteInput({
     );
   }, [variableFragment, variableOptions]);
 
-  const suggestedProperties = useMemo(() => {
-    const token = tokenInfo?.token ?? '';
+  /** The part of the field name or value typed so far. */
+  const typed = variableFragment
+    ? variableFragment
+    : completingValue
+      ? unquote(tokenPrefix.slice(colonIndex + 1))
+      : tokenPrefix;
 
-    if (token.length === 0 && showSuggestionsOnEmpty) {
-      return autocompleteOptions ?? [];
+  const suggestedProperties = useMemo(() => {
+    if (!tokenPrefix && !showSuggestionsOnEmpty) return [];
+    if (completingValue) {
+      const field = tokenPrefix.slice(0, colonIndex);
+      const fragment = typed.toLowerCase();
+      return (autocompleteOptions ?? []).filter(option => {
+        const separator = option.value.indexOf(':');
+        return (
+          separator >= 0 &&
+          option.value.slice(0, separator) === field &&
+          unquote(option.value.slice(separator + 1))
+            .toLowerCase()
+            .includes(fragment)
+        );
+      });
     }
-    return fuse.search(token).map(result => result.item);
-  }, [tokenInfo, fuse, autocompleteOptions, showSuggestionsOnEmpty]);
+    const fragment = tokenPrefix.toLowerCase();
+    return (autocompleteOptions ?? [])
+      .filter(option => !option.value.includes(':'))
+      .filter(option => option.value.toLowerCase().includes(fragment))
+      .sort(
+        (a, b) =>
+          Number(b.value.toLowerCase().startsWith(fragment)) -
+            Number(a.value.toLowerCase().startsWith(fragment)) ||
+          // Table columns keep their own order until a name is being typed.
+          (fragment ? a.value.localeCompare(b.value) : 0),
+      )
+      .map(option => ({ ...option, isField: true }));
+  }, [
+    tokenPrefix,
+    typed,
+    completingValue,
+    colonIndex,
+    autocompleteOptions,
+    showSuggestionsOnEmpty,
+  ]);
 
   // While a `$var` fragment is being typed, variables are the only useful
   // suggestions, since no property name can match a token ending in `$…`.
-  const suggestions: {
-    value: string;
-    label: string;
-    description?: string;
-    isVariable?: boolean;
-  }[] =
+  const suggestions: Suggestion[] =
     suggestedVariables.length > 0
       ? suggestedVariables.map(option => ({ ...option, isVariable: true }))
       : suggestedProperties;
+
+  useLayoutEffect(() => {
+    if (isInputDropdownOpen && selectedAutocompleteIndex >= 0) {
+      document
+        .getElementById(`${suggestionsId}-${selectedAutocompleteIndex}`)
+        ?.scrollIntoView?.({ block: 'nearest' });
+    }
+  }, [isInputDropdownOpen, selectedAutocompleteIndex, suggestionsId]);
+
+  // While a word is being typed, only its suggestions show, right under it. The
+  // wide panel with examples and history is for an empty spot in the query.
+  const isCompact =
+    tokenPrefix !== '' &&
+    (suggestions.length > 0 || isLoadingValues === true || completingValue);
+  const tokenStart = tokenInfo?.start;
+  const [anchor, setAnchor] = useState<{ x: number; y: number }>();
+  useLayoutEffect(() => {
+    const overlay = commentOverlayRef.current;
+    const container = overlay?.parentElement;
+    const rect =
+      isCompact && isInputDropdownOpen && overlay && tokenStart != null
+        ? getOverlayTextRect(overlay, tokenStart)
+        : undefined;
+    if (!rect || !container) {
+      setAnchor(undefined);
+      return;
+    }
+    const box = container.getBoundingClientRect();
+    setAnchor({
+      x: Math.round(rect.left - box.left),
+      y: Math.round(rect.bottom - box.bottom),
+    });
+  }, [isCompact, isInputDropdownOpen, tokenStart, value, rightSectionWidth]);
 
   const onSelectSearchHistory = (query: string) => {
     setSelectedQueryHistoryIndex(-1);
@@ -149,7 +272,17 @@ export default function AutocompleteInput({
     onSubmit?.(); // search
   };
 
-  const onAcceptSuggestion = (suggestion: string, isVariable = false) => {
+  const submitQuery = () => {
+    if (queryHistoryType && value) setQueryHistory(value);
+    onSubmit?.();
+    setIsInputDropdownOpen(false);
+  };
+
+  const onAcceptSuggestion = (
+    suggestion: string,
+    isVariable = false,
+    isField = false,
+  ) => {
     setSelectedAutocompleteIndex(-1);
 
     if (value == null || !tokenInfo) {
@@ -161,28 +294,60 @@ export default function AutocompleteInput({
     // Replace the token at cursor with the suggestion — except for a variable,
     // which replaces only the `$var` fragment so anything the reference is
     // scoped to (`ServiceName:`) survives.
-    const tokens = [...tokenInfo.tokens];
-    const currentToken = tokens[tokenInfo.index] ?? '';
-    tokens[tokenInfo.index] =
+    const current = tokenizeAtCursor(
+      value,
+      inputRef.current?.selectionStart ?? value.length,
+    );
+    const existingColon = current.token.indexOf(':');
+    const variableStart =
+      current.prefix.length - (variableFragment?.length ?? 0);
+    const variableSuffix =
+      current.token.slice(current.prefix.length).match(/^[A-Za-z0-9_]*/)?.[0] ??
+      '';
+    const replacement =
       isVariable && variableFragment != null
-        ? currentToken.slice(0, -variableFragment.length) + suggestion
-        : suggestion;
-    const newValue = tokens.join(' ');
+        ? current.token.slice(0, variableStart) +
+          suggestion +
+          current.token.slice(current.prefix.length + variableSuffix.length)
+        : isField
+          ? suggestion +
+            (existingColon >= 0 ? current.token.slice(existingColon) : ':')
+          : suggestion;
+    const newValue =
+      value.slice(0, current.start) + replacement + value.slice(current.end);
 
     // Place cursor right after the inserted suggestion
-    let newCursorPos = 0;
-    for (let i = 0; i <= tokenInfo.index; i++) {
-      newCursorPos += tokens[i].length;
-      if (i < tokenInfo.index) newCursorPos++; // space
-    }
+    const newCursorPos =
+      current.start +
+      (isField
+        ? suggestion.length + 1
+        : isVariable
+          ? variableStart + suggestion.length
+          : replacement.length);
 
     onChange(newValue);
 
     requestAnimationFrame(() => {
       inputRef.current?.setSelectionRange(newCursorPos, newCursorPos);
       inputRef.current?.focus();
+      onCursorChange?.(newCursorPos);
     });
   };
+
+  const onToggleComment = useCallback(() => {
+    const input = inputRef.current;
+    if (input == null) return;
+    const result = toggleLuceneLineComments(
+      value ?? '',
+      input.selectionStart,
+      input.selectionEnd,
+    );
+    onChange(result.value);
+    requestAnimationFrame(() => {
+      input.setSelectionRange(result.selectionStart, result.selectionEnd);
+      input.focus();
+    });
+  }, [inputRef, onChange, value]);
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (ref.current) {
@@ -200,193 +365,339 @@ export default function AutocompleteInput({
     <div
       className={styles.root}
       style={{ ['--autocomplete-base-height' as string]: `${baseHeight}px` }}
-      data-expanded={isSearchInputFocused ? 'true' : undefined}
+      data-expanded="true"
     >
       <Popover
+        withRoles={false}
         opened={isInputDropdownOpen}
         onChange={setIsInputDropdownOpen}
         position="bottom-start"
-        offset={8}
-        width="target"
+        offset={{
+          mainAxis: (anchor?.y ?? 0) + (anchor ? 4 : 8),
+          crossAxis: anchor?.x ?? 0,
+        }}
+        width={isCompact ? 'max-content' : 'target'}
         withinPortal
         closeOnClickOutside
         closeOnEscape
         styles={{
           dropdown: {
             maxWidth: inputWidth > 300 ? inputWidth : 720,
-            width: '100%',
+            ...(isCompact ? { minWidth: 280 } : { width: '100%' }),
             zIndex,
           },
         }}
       >
         <Popover.Target>
-          <Textarea
-            ref={inputRef}
-            placeholder={placeholder}
-            className={cx(
-              styles.textarea,
-              !isSearchInputFocused && styles.collapseFade,
-              isSearchInputFocused && styles.focused,
-            )}
-            value={value}
-            size={size}
-            autosize
-            minRows={1}
-            maxRows={isSearchInputFocused ? 4 : 1}
-            data-testid={dataTestId}
-            onChange={e => onChange(e.target.value)}
-            onFocus={() => {
-              setSelectedAutocompleteIndex(-1);
-              setSelectedQueryHistoryIndex(-1);
-              setIsSearchInputFocused(true);
-            }}
-            onBlur={() => {
-              setSelectedAutocompleteIndex(-1);
-              setSelectedQueryHistoryIndex(-1);
-              setIsSearchInputFocused(false);
-            }}
-            onKeyDown={e => {
-              if (
-                e.key === 'Escape' &&
-                e.target instanceof HTMLTextAreaElement
-              ) {
-                e.preventDefault();
-                setIsInputDropdownOpen(false);
-                e.target.blur();
+          <div className={styles.inputContainer}>
+            <Textarea
+              ref={inputRef}
+              placeholder={placeholder}
+              className={cx(
+                styles.textarea,
+                isSearchInputFocused && styles.focused,
+                enableCommentToggle && styles.commentHighlightEnabled,
+              )}
+              value={value}
+              size={size}
+              autosize
+              minRows={minRows}
+              maxRows={Math.max(minRows, MAX_ROWS)}
+              data-testid={dataTestId}
+              aria-autocomplete="list"
+              aria-haspopup="listbox"
+              aria-controls={isInputDropdownOpen ? suggestionsId : undefined}
+              aria-activedescendant={
+                isInputDropdownOpen && selectedAutocompleteIndex >= 0
+                  ? `${suggestionsId}-${selectedAutocompleteIndex}`
+                  : undefined
               }
-
-              // Autocomplete Navigation/Acceptance Keys
-              if (e.key === 'Tab' && e.target instanceof HTMLTextAreaElement) {
-                if (
-                  suggestions.length > 0 &&
-                  selectedAutocompleteIndex < suggestions.length &&
-                  selectedAutocompleteIndex >= 0
-                ) {
-                  e.preventDefault();
-                  const selected = suggestions[selectedAutocompleteIndex];
-                  onAcceptSuggestion(selected.value, selected.isVariable);
+              onChange={e => {
+                setSelectedAutocompleteIndex(-1);
+                setIsInputDropdownOpen(true);
+                onCursorChange?.(e.currentTarget.selectionStart);
+                onChange(e.target.value);
+              }}
+              onSelect={e => {
+                setSelectedAutocompleteIndex(-1);
+                onCursorChange?.(e.currentTarget.selectionStart);
+              }}
+              onScroll={e => {
+                if (commentOverlayRef.current != null) {
+                  commentOverlayRef.current.scrollTop =
+                    e.currentTarget.scrollTop;
+                  commentOverlayRef.current.scrollLeft =
+                    e.currentTarget.scrollLeft;
                 }
-              }
-              if (
-                e.key === 'Enter' &&
-                e.target instanceof HTMLTextAreaElement
-              ) {
+              }}
+              onFocus={() => {
+                setSelectedAutocompleteIndex(-1);
+                setSelectedQueryHistoryIndex(-1);
+                setIsSearchInputFocused(true);
+              }}
+              onBlur={() => {
+                setSelectedAutocompleteIndex(-1);
+                setSelectedQueryHistoryIndex(-1);
+                setIsSearchInputFocused(false);
+              }}
+              onKeyDown={e => {
+                if (e.nativeEvent.isComposing) return;
+                if (e.key === ' ' && (e.ctrlKey || e.metaKey)) {
+                  e.preventDefault();
+                  setIsInputDropdownOpen(true);
+                  return;
+                }
                 if (
-                  suggestions.length > 0 &&
-                  selectedAutocompleteIndex < suggestions.length &&
-                  selectedAutocompleteIndex >= 0
+                  enableCommentToggle &&
+                  e.key === '/' &&
+                  (e.metaKey || e.ctrlKey)
                 ) {
                   e.preventDefault();
-                  const selected = suggestions[selectedAutocompleteIndex];
-                  onAcceptSuggestion(selected.value, selected.isVariable);
-                } else {
-                  // Allow shift+enter to still create new lines
-                  if (!e.shiftKey) {
+                  onToggleComment();
+                  return;
+                }
+
+                if (
+                  e.key === 'Escape' &&
+                  e.target instanceof HTMLTextAreaElement
+                ) {
+                  e.preventDefault();
+                  setIsInputDropdownOpen(false);
+                  setSelectedAutocompleteIndex(-1);
+                  return;
+                }
+
+                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                  e.preventDefault();
+                  submitQuery();
+                  return;
+                }
+
+                // A newline must never accept a highlighted suggestion.
+                if (e.key === 'Enter' && e.shiftKey) return;
+
+                // Autocomplete Navigation/Acceptance Keys
+                if (
+                  e.key === 'Tab' &&
+                  e.target instanceof HTMLTextAreaElement
+                ) {
+                  if (
+                    isInputDropdownOpen &&
+                    !e.shiftKey &&
+                    suggestions.length > 0 &&
+                    selectedAutocompleteIndex < suggestions.length &&
+                    (selectedAutocompleteIndex >= 0 || typed !== '')
+                  ) {
                     e.preventDefault();
-                    if (queryHistoryType && value) {
-                      setQueryHistory(value);
-                    }
-                    onSubmit?.();
+                    const selected =
+                      suggestions[Math.max(selectedAutocompleteIndex, 0)];
+                    onAcceptSuggestion(
+                      selected.value,
+                      selected.isVariable,
+                      selected.isField,
+                    );
                   }
                 }
-              }
-              if (
-                e.key === 'ArrowDown' &&
-                e.target instanceof HTMLTextAreaElement
-              ) {
-                if (suggestions.length > 0) {
-                  e.preventDefault();
-                  setSelectedAutocompleteIndex(
-                    Math.min(
-                      selectedAutocompleteIndex + 1,
-                      suggestions.length - 1,
-                      suggestionsLimit - 1,
-                    ),
-                  );
+                if (
+                  e.key === 'Enter' &&
+                  e.target instanceof HTMLTextAreaElement
+                ) {
+                  if (
+                    isInputDropdownOpen &&
+                    suggestions.length > 0 &&
+                    selectedAutocompleteIndex < suggestions.length &&
+                    selectedAutocompleteIndex >= 0
+                  ) {
+                    e.preventDefault();
+                    const selected = suggestions[selectedAutocompleteIndex];
+                    onAcceptSuggestion(
+                      selected.value,
+                      selected.isVariable,
+                      selected.isField,
+                    );
+                  } else {
+                    // Allow shift+enter to still create new lines
+                    if (!e.shiftKey) {
+                      e.preventDefault();
+                      submitQuery();
+                    }
+                  }
                 }
-              }
-              if (
-                e.key === 'ArrowUp' &&
-                e.target instanceof HTMLTextAreaElement
-              ) {
-                if (suggestions.length > 0) {
-                  e.preventDefault();
-                  setSelectedAutocompleteIndex(
-                    Math.max(selectedAutocompleteIndex - 1, 0),
-                  );
+                if (
+                  e.key === 'ArrowDown' &&
+                  e.target instanceof HTMLTextAreaElement
+                ) {
+                  if (isInputDropdownOpen && suggestions.length > 0) {
+                    e.preventDefault();
+                    setSelectedAutocompleteIndex(
+                      Math.min(
+                        selectedAutocompleteIndex + 1,
+                        suggestions.length - 1,
+                        suggestionsLimit - 1,
+                      ),
+                    );
+                  }
                 }
+                if (
+                  e.key === 'ArrowUp' &&
+                  e.target instanceof HTMLTextAreaElement
+                ) {
+                  if (isInputDropdownOpen && suggestions.length > 0) {
+                    e.preventDefault();
+                    setSelectedAutocompleteIndex(
+                      Math.max(selectedAutocompleteIndex - 1, 0),
+                    );
+                  }
+                }
+              }}
+              rightSectionWidth={rightSectionWidth}
+              rightSection={
+                rightAdornment != null ||
+                enableCommentToggle ||
+                (language != null && onLanguageChange != null) ? (
+                  <div
+                    ref={ref}
+                    className={cx(
+                      styles.rightSection,
+                      minRows > 1 && styles.firstLine,
+                    )}
+                  >
+                    {rightAdornment}
+                    {enableCommentToggle && (
+                      <Tooltip label="Comment or uncomment query lines (Command/Ctrl+/)">
+                        <ActionIcon
+                          variant="subtle"
+                          size="sm"
+                          aria-label="Comment or uncomment query lines"
+                          onMouseDown={event => event.preventDefault()}
+                          onClick={onToggleComment}
+                        >
+                          <IconMessageCode size={16} />
+                        </ActionIcon>
+                      </Tooltip>
+                    )}
+                    {language != null && onLanguageChange != null && (
+                      <InputLanguageSwitch
+                        language={language}
+                        onLanguageChange={onLanguageChange}
+                      />
+                    )}
+                  </div>
+                ) : undefined
               }
-            }}
-            rightSectionWidth={rightSectionWidth}
-            rightSection={
-              rightAdornment != null ||
-              (language != null && onLanguageChange != null) ? (
-                <div ref={ref} className={styles.rightSection}>
-                  {rightAdornment}
-                  {language != null && onLanguageChange != null && (
-                    <InputLanguageSwitch
-                      language={language}
-                      onLanguageChange={onLanguageChange}
-                    />
-                  )}
-                </div>
-              ) : undefined
-            }
-          />
+            />
+            {enableCommentToggle && (
+              <pre
+                ref={commentOverlayRef}
+                className={cx(styles.commentOverlay, styles[`size-${size}`])}
+                aria-hidden="true"
+                data-testid="lucene-comment-highlighting"
+              >
+                {(value ?? '').split('\n').map((line, index, lines) => (
+                  <span key={index}>
+                    <span
+                      className={
+                        line.trimStart().startsWith('//')
+                          ? styles.commentedLine
+                          : undefined
+                      }
+                    >
+                      {line || (index === lines.length - 1 ? '\u200b' : '')}
+                    </span>
+                    {index < lines.length - 1 ? '\n' : null}
+                  </span>
+                ))}
+              </pre>
+            )}
+          </div>
         </Popover.Target>
         <Popover.Dropdown className={styles.dropdown}>
-          {aboveSuggestions != null && (
+          {!isCompact && aboveSuggestions != null && (
             <div className={styles.aboveSuggestions}>{aboveSuggestions}</div>
           )}
           <div>
-            {suggestions.length > 0 && (
-              <div className={styles.suggestionsSection}>
+            {(suggestions.length > 0 || isLoadingValues || completingValue) && (
+              <div
+                className={cx(
+                  styles.suggestionsSection,
+                  isCompact && styles.compact,
+                )}
+              >
                 <div className={styles.suggestionsHeaderRow}>
                   <div className={styles.suggestionsHeader}>
                     {suggestedVariables.length > 0
                       ? 'Dashboard variables'
-                      : suggestionsHeader}
+                      : completingValue
+                        ? 'Values'
+                        : suggestionsHeader}
                     {isLoadingValues && (
                       <Loader size={12} ml={6} color="var(--color-text)" />
                     )}
                   </div>
                   {suggestions.length > suggestionsLimit && (
                     <div className={styles.suggestionsLimit}>
-                      (Showing Top {suggestionsLimit})
+                      (First {suggestionsLimit} of {suggestions.length})
                     </div>
                   )}
                 </div>
-                {suggestions
-                  .slice(0, suggestionsLimit)
-                  .map(({ value, label, description, isVariable }, i) => (
-                    <div
-                      className={cx(
-                        styles.suggestionItem,
-                        selectedAutocompleteIndex === i && styles.selected,
-                      )}
-                      role="button"
-                      data-testid="autocomplete-suggestion"
-                      key={value}
-                      onMouseOver={() => {
-                        setSelectedAutocompleteIndex(i);
-                      }}
-                      onClick={() => {
-                        onAcceptSuggestion(value, isVariable);
-                      }}
-                    >
-                      <span className={styles.suggestionLabel}>{label}</span>
-                      {description != null && (
-                        <div className={styles.suggestionDescription}>
-                          {description}
-                        </div>
-                      )}
+                <div
+                  role="listbox"
+                  id={suggestionsId}
+                  aria-label="Search suggestions"
+                  className={styles.suggestionsList}
+                >
+                  {suggestions.length === 0 && (
+                    <div className={styles.suggestionItem} role="status">
+                      {isLoadingValues
+                        ? 'Loading suggestions…'
+                        : 'No matching suggestions. You can still type any value.'}
                     </div>
-                  ))}
+                  )}
+                  {suggestions
+                    .slice(0, suggestionsLimit)
+                    .map((suggestion, i) => (
+                      <div
+                        className={cx(
+                          styles.suggestionItem,
+                          selectedAutocompleteIndex === i && styles.selected,
+                        )}
+                        role="option"
+                        // The bold part would otherwise split the name.
+                        aria-label={[suggestion.label, suggestion.description]
+                          .filter(Boolean)
+                          .join('. ')}
+                        id={`${suggestionsId}-${i}`}
+                        aria-selected={selectedAutocompleteIndex === i}
+                        data-testid="autocomplete-suggestion"
+                        key={suggestion.value}
+                        onMouseDown={e => e.preventDefault()}
+                        onMouseOver={() => {
+                          setSelectedAutocompleteIndex(i);
+                        }}
+                        onClick={() => {
+                          onAcceptSuggestion(
+                            suggestion.value,
+                            suggestion.isVariable,
+                            suggestion.isField,
+                          );
+                        }}
+                      >
+                        <SuggestionRow suggestion={suggestion} typed={typed} />
+                      </div>
+                    ))}
+                </div>
+                <div className={styles.keyboardHint}>
+                  ↑ ↓ choose · Tab / Enter insert · Shift+Enter new line ·
+                  Ctrl+Space suggestions
+                </div>
               </div>
             )}
           </div>
-          {belowSuggestions != null && (
+          {!isCompact && belowSuggestions != null && (
             <div className={styles.belowSuggestions}>{belowSuggestions}</div>
+          )}
+          {isCompact && aboveSuggestions != null && (
+            <div className={styles.belowSuggestions}>{aboveSuggestions}</div>
           )}
           <div>
             {showSearchHistory && (

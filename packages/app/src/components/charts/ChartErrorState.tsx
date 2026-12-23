@@ -1,10 +1,11 @@
 import { useMemo } from 'react';
 import cx from 'classnames';
 import { ClickHouseQueryError } from '@hyperdx/common-utils/dist/clickhouse';
-import { Button, Code, Group, Modal, Stack, Text } from '@mantine/core';
+import { Button, Group, Modal, Stack, Text } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { IconArrowsDiagonal } from '@tabler/icons-react';
 
+import BoundedTextPreview from '@/components/BoundedTextPreview';
 import { SQLPreview } from '@/components/ChartSQLPreview';
 
 export type ChartErrorStateVariant = 'collapsible' | 'inline';
@@ -24,15 +25,7 @@ export default function ChartErrorState({
         <Text size="sm" mt={10}>
           Error Message:
         </Text>
-        <Code
-          flex={1}
-          block
-          style={{
-            whiteSpace: 'pre-wrap',
-          }}
-        >
-          {error.message}
-        </Code>
+        <BoundedTextPreview text={error.message} />
         {error instanceof ClickHouseQueryError && (
           <>
             <Text size="sm" ta="center">

@@ -10,6 +10,7 @@ import {
   translateExponentialHistogram,
   translateHistogram,
 } from '@/core/histogram';
+import { collectMapEqualityValues } from '@/core/mapEqualityPrefilter';
 import { Metadata, unquoteIdentifier } from '@/core/metadata';
 import {
   convertDateRangeToGranularityString,
@@ -17,6 +18,7 @@ import {
   extractSettingsClauseFromEnd,
   getFirstTimestampValueExpression,
   hasPositiveSeriesLimit,
+  isTimestampExpressionInFirstOrderBy,
   joinQuerySettings,
   optimizeTimestampValueExpression,
   parseToStartOfFunction,
@@ -53,6 +55,7 @@ import {
   SortSpecificationList,
   SqlAstFilter,
   SQLInterval,
+  UseTextIndex,
 } from '@/types';
 import { substituteChartConfigVariables } from '@/variables';
 
@@ -1334,10 +1337,51 @@ async function renderWhere(
         })
       : new Map();
 
+  let prefilterSerializer: CustomSchemaSQLSerializerV2 | undefined;
+  const renderWithMapPrefilter = async (
+    args: Parameters<typeof renderWhereExpressionStr>[0],
+  ): Promise<ChSql> => {
+    const condition = await renderWhereExpressionStr(args);
+    if (
+      !chartConfig.textPrefilterMapColumn ||
+      !chartConfig.implicitColumnExpression ||
+      chartConfig.useTextIndexForImplicitColumn === UseTextIndex.Disabled ||
+      !chartConfig.from.databaseName ||
+      hasSubqueryCte(chartConfig.with)
+    ) {
+      return chSql`${{ UNSAFE_RAW_SQL: condition }}`;
+    }
+    const values = collectMapEqualityValues(
+      condition,
+      chartConfig.textPrefilterMapColumn,
+    );
+    if (values.length === 0) return chSql`${{ UNSAFE_RAW_SQL: condition }}`;
+    prefilterSerializer ??= new CustomSchemaSQLSerializerV2({
+      metadata,
+      databaseName: chartConfig.from.databaseName,
+      tableName: chartConfig.from.tableName,
+      connectionId: chartConfig.connection,
+      implicitColumnExpression: chartConfig.implicitColumnExpression,
+      useTextIndexForImplicitColumn: chartConfig.useTextIndexForImplicitColumn,
+    });
+    const serializer = prefilterSerializer;
+    const predicates = (
+      await Promise.all(
+        values.map(value => serializer.renderMapEqualityPrefilter(value)),
+      )
+    ).filter(predicate => predicate !== undefined);
+    return chSql`${{
+      UNSAFE_RAW_SQL:
+        predicates.length > 0
+          ? `${predicates.join(' AND ')} AND (${condition})`
+          : condition,
+    }}`;
+  };
+
   let whereSearchCondition: ChSql | [] = [];
   if (isNonEmptyWhereExpr(chartConfig.where)) {
     whereSearchCondition = wrapChSqlIfNotEmpty(
-      await renderWhereExpression({
+      await renderWithMapPrefilter({
         condition:
           (chartConfig.whereLanguage ?? 'sql') === 'sql'
             ? rewriteSqlFilterWithKvItems(
@@ -1412,7 +1456,7 @@ async function renderWhere(
             ? rewriteSqlFilterWithKvItems(filter.condition, textIndexInfoLookup)
             : filter.condition;
         return wrapChSqlIfNotEmpty(
-          await renderWhereExpression({
+          await renderWithMapPrefilter({
             condition,
             from: chartConfig.from,
             language: filter.type,
@@ -1684,15 +1728,49 @@ function renderLimit(
   return chSql`${{ Int32: chartConfig.limit.limit }}${offset}`;
 }
 
-function renderSettings(
+async function renderSettings(
   chartConfig: BuilderChartConfigWithOptDateRangeEx,
   querySettings: QuerySettings | undefined,
+  metadata: Metadata,
 ) {
   const querySettingsJoined = joinQuerySettings(querySettings);
+  const explicitSettings = `${chartConfig.settings?.sql ?? ''} ${querySettingsJoined ?? ''}`;
+  let orderedReadSettings = chSql``;
+  if (
+    chartConfig.displayType === DisplayType.Search &&
+    !isUsingGroupBy(chartConfig) &&
+    !isUsingGranularity(chartConfig) &&
+    chartConfig.limit?.limit != null &&
+    chartConfig.limit.limit > 0 &&
+    chartConfig.dateRange != null &&
+    isTimestampExpressionInFirstOrderBy({
+      ...chartConfig,
+      dateRange: chartConfig.dateRange,
+    }) &&
+    !/\bread_in_order_use_virtual_row(?:_per_block)?\b/i.test(
+      explicitSettings,
+    ) &&
+    (await metadata
+      .getSetting({
+        connectionId: chartConfig.connection,
+        settingName: 'read_in_order_use_virtual_row_per_block',
+      })
+      .catch(() => {
+        console.warn(
+          'Unable to detect ordered-read support; retaining server defaults.',
+        );
+        return undefined;
+      })) != null
+  ) {
+    // Read newest relevant parts first instead of buffering all matching parts.
+    // Detect support so older servers keep their existing execution strategy.
+    orderedReadSettings = chSql`read_in_order_use_virtual_row = 1, read_in_order_use_virtual_row_per_block = 1`;
+  }
 
   return concatChSql(', ', [
     chSql`${chartConfig.settings ?? ''}`,
     chSql`${querySettingsJoined ?? ''}`,
+    orderedReadSettings,
   ]);
 }
 
@@ -3133,7 +3211,7 @@ export async function renderChartConfig(
   // TODO: WITH FILL (gap-filling for time buckets) was removed as dead code; it
   // broke heatmaps and some charts. Reintroduce a fill renderer if we revisit this.
   const limit = renderLimit(chartConfig);
-  const settings = renderSettings(chartConfig, querySettings);
+  const settings = await renderSettings(chartConfig, querySettings, metadata);
 
   const seriesCap = await renderSeriesLimitCte(chartConfig, metadata, {
     from,

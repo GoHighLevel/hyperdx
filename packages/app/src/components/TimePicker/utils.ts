@@ -99,25 +99,47 @@ export const RELATIVE_TIME_OPTIONS: (
   ['Last 45 minutes', ms('45m'), true],
   'divider',
   ['Last 1 hour', ms('1h'), true],
-  ['Last 3 hours', ms('3h')],
-  ['Last 6 hours', ms('6h')],
-  ['Last 12 hours', ms('12h')],
+  ['Last 3 hours', ms('3h'), true],
+  ['Last 6 hours', ms('6h'), true],
+  ['Last 12 hours', ms('12h'), true],
   'divider',
-  ['Last 1 days', ms('1d')],
-  ['Last 2 days', ms('2d')],
-  ['Last 7 days', ms('7d')],
-  ['Last 14 days', ms('14d')],
-  ['Last 30 days', ms('30d')],
+  ['Last 1 day', ms('1d'), true],
+  ['Last 2 days', ms('2d'), true],
+  ['Last 7 days', ms('7d'), true],
+  ['Last 14 days', ms('14d'), true],
+  ['Last 30 days', ms('30d'), true],
+];
+
+export const MONITORING_RELATIVE_TIME_OPTIONS: typeof RELATIVE_TIME_OPTIONS = [
+  ['Last 90 days', ms('90d'), true],
 ];
 
 export function getRelativeTimeOptionLabel(value: number) {
   if (value === LIVE_TAIL_DURATION_MS) {
     return LIVE_TAIL_TIME_QUERY;
   }
-  const option = RELATIVE_TIME_OPTIONS.find(
-    option => option !== 'divider' && option[1] === value,
-  ) as [string, number, boolean] | undefined;
+  const option = [
+    ...RELATIVE_TIME_OPTIONS,
+    ...MONITORING_RELATIVE_TIME_OPTIONS,
+  ].find(option => option !== 'divider' && option[1] === value) as
+    | [string, number, boolean]
+    | undefined;
   return option ? option[0] : undefined;
+}
+
+/** The live window as text, including windows that have no preset. */
+export function getLiveTimeLabel(value: number): string {
+  const label = getRelativeTimeOptionLabel(value);
+  if (label === LIVE_TAIL_TIME_QUERY) return 'Last 15 minutes';
+  return label ?? `Last ${ms(value, { long: true })}`;
+}
+
+/** Whether text in the time box describes a live window, not fixed dates. */
+export function isLiveTimeLabel(text: string, interval: number): boolean {
+  return (
+    text === getLiveTimeLabel(interval) ||
+    text === getRelativeTimeOptionLabel(interval)
+  );
 }
 
 export const DURATION_OPTIONS = [

@@ -42,6 +42,54 @@ describe('useDefaultOrderBy', () => {
   });
 
   describe('optimizeOrderBy function', () => {
+    it.each([
+      {
+        kind: SourceKind.Trace,
+        orderByExpression: undefined,
+        expected: 'Timestamp DESC',
+      },
+      {
+        kind: SourceKind.Trace,
+        orderByExpression: 'Timestamp DESC',
+        expected: 'Timestamp DESC',
+      },
+      {
+        kind: SourceKind.Log,
+        orderByExpression: 'Timestamp DESC',
+        expected: 'Timestamp DESC',
+      },
+      {
+        kind: SourceKind.Log,
+        orderByExpression: 'Timestamp ASC',
+        expected: 'Timestamp ASC',
+      },
+      {
+        kind: SourceKind.Log,
+        orderByExpression: 'SeverityText DESC',
+        expected: 'SeverityText DESC',
+      },
+    ])(
+      'preserves source-specific ordering: $kind / $orderByExpression',
+      ({ kind, orderByExpression, expected }) => {
+        jest.spyOn(sourceModule, 'useSource').mockReturnValue({
+          data: {
+            kind,
+            timestampValueExpression: 'Timestamp',
+            orderByExpression,
+          },
+          isLoading: false,
+          error: null,
+        } as any);
+        jest.spyOn(metadataModule, 'useTableMetadata').mockReturnValue({
+          data: { sorting_key: 'Timestamp' },
+          isLoading: false,
+          error: null,
+        } as any);
+        const { result } = renderHook(() => useDefaultOrderBy('source-id'));
+        expect(result.current).toBe(expected);
+      },
+    );
+
     describe('should handle', () => {
       const testCases = [
         {
@@ -264,7 +312,7 @@ describe('useDefaultOrderBy', () => {
       const mockSource = {
         kind: SourceKind.Log,
         timestampValueExpression: 'Timestamp',
-        orderByExpression: 'Timestamp ASC',
+        orderByExpression: 'Timestamp DESC',
       };
 
       const mockTableMetadata = {
@@ -285,7 +333,7 @@ describe('useDefaultOrderBy', () => {
 
       const { result } = renderHook(() => useDefaultOrderBy('source-id'));
 
-      expect(result.current).toBe('Timestamp ASC');
+      expect(result.current).toBe('Timestamp DESC');
     });
 
     it('should fall back to optimized order when orderByExpression is empty', () => {
@@ -375,10 +423,12 @@ describe('useDefaultOrderBy', () => {
 
     it('should memoize result correctly when dependencies change', () => {
       const mockSource1 = {
+        kind: SourceKind.Log,
         timestampValueExpression: 'timestamp1',
       };
 
       const mockSource2 = {
+        kind: SourceKind.Log,
         timestampValueExpression: 'timestamp2',
       };
 

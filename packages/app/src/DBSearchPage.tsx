@@ -16,6 +16,7 @@ import router from 'next/router';
 import { formatDistanceToNow } from 'date-fns';
 import {
   parseAsBoolean,
+  parseAsFloat,
   parseAsInteger,
   parseAsString,
   parseAsStringEnum,
@@ -35,6 +36,7 @@ import { buildSearchChartConfig } from '@hyperdx/common-utils/dist/core/searchCh
 import {
   aliasMapToWithClauses,
   isBrowser,
+  isTimestampExpressionInFirstOrderBy,
   splitAndTrimWithBracket,
 } from '@hyperdx/common-utils/dist/core/utils';
 import {
@@ -42,8 +44,10 @@ import {
   ChartConfigWithDateRange,
   DisplayType,
   Filter,
+  FilterSchema,
   isTraceSource,
   SourceKind,
+  type ToolbarSearchTerm,
   TSource,
 } from '@hyperdx/common-utils/dist/types';
 import {
@@ -59,7 +63,6 @@ import {
   Group,
   Modal,
   Paper,
-  Select,
   Stack,
   Text,
   Tooltip,
@@ -72,7 +75,6 @@ import {
 import { notifications } from '@mantine/notifications';
 import {
   IconArrowBarToRight,
-  IconBolt,
   IconCode,
   IconPlayerPlay,
   IconPlus,
@@ -80,7 +82,7 @@ import {
   IconTags,
   IconX,
 } from '@tabler/icons-react';
-import { keepPreviousData, useIsFetching } from '@tanstack/react-query';
+import { useIsFetching } from '@tanstack/react-query';
 import { SortingState } from '@tanstack/react-table';
 import CodeMirror from '@uiw/react-codemirror';
 
@@ -95,21 +97,46 @@ import { ErrorBoundary } from '@/components/Error/ErrorBoundary';
 import { FavoriteButton } from '@/components/FavoriteButton';
 import ResourceTerraformPopover from '@/components/Iac/ResourceTerraformPopover';
 import { InputControlled } from '@/components/InputControlled';
+import { ShareLogButton } from '@/components/LogShare';
+import { useSummaryFields } from '@/components/LogSummaryDemo/useSummaryFields';
 import OnboardingModal from '@/components/OnboardingModal';
-import SearchWhereInput, {
-  getStoredLanguage,
-} from '@/components/SearchInput/SearchWhereInput';
+import { QuickIncidentGuideButton } from '@/components/QuickIncidentGuideButton';
+import { SearchTimeControls } from '@/components/Search/SearchTimeControls';
+import { formatSearchRange } from '@/components/Search/searchTimeLabel';
+import {
+  buildPinnedSearchFilters,
+  type SearchFilterPin,
+} from '@/components/searchFilterPins';
+import FilterQueryInput from '@/components/SearchInput/FilterQueryInput';
+import { getStoredLanguage } from '@/components/SearchInput/SearchWhereInput';
 import SearchPageActionBar from '@/components/SearchPageActionBar';
 import SearchTotalCountChart from '@/components/SearchTotalCountChart';
 import { TableSourceForm } from '@/components/Sources/SourceForm';
 import { SourceSelectControlled } from '@/components/SourceSelect';
 import { SQLInlineEditorControlled } from '@/components/SQLEditor/SQLInlineEditor';
 import { Tags } from '@/components/Tags';
-import { TimePicker } from '@/components/TimePicker';
-import { IS_LOCAL_MODE } from '@/config';
+import {
+  buildToolbarSearchTerm,
+  getToolbarSearchTerm,
+  sameToolbarSearchTerm,
+} from '@/components/toolbarSearchTerm';
+import { AUTO_HISTOGRAM_MAX_HOURS, IS_LOCAL_MODE } from '@/config';
+import {
+  type Dashboard,
+  useDeleteDashboard,
+  useUpdateDashboard,
+} from '@/dashboard';
 import { useAliasMapFromChartConfig } from '@/hooks/useChartConfig';
 import { useExplainQuery } from '@/hooks/useExplainQuery';
+import { useHeldDateRange } from '@/hooks/useHeldDateRange';
+import { useInitialResultsGate } from '@/hooks/useInitialResultsGate';
+import {
+  chronologicalLogConfig,
+  isDescendingLogConfig,
+} from '@/hooks/useLiveLogQuery';
 import { useResolvedSourceParam } from '@/hooks/useResolvedSourceParam';
+import { useSearchDashboardExport } from '@/hooks/useSearchDashboardExport';
+import { useSearchViewPreference } from '@/hooks/useSearchViewPreference';
 import { withAppNav } from '@/layout';
 import {
   useCreateSavedSearch,
@@ -119,7 +146,7 @@ import {
 } from '@/savedSearch';
 import { useSearchPageFilterState } from '@/searchFilters';
 import { getEventBody, useSource, useSources } from '@/source';
-import { useAppTheme, useBrandDisplayName } from '@/theme/ThemeProvider';
+import { useBrandDisplayName } from '@/theme/ThemeProvider';
 import {
   parseRelativeTimeQuery,
   useDefaultTimeRange,
@@ -131,17 +158,22 @@ import {
   useLocalStorage,
   usePrevious,
 } from '@/utils';
+import { readableLogColumns } from '@/utils/readableLogColumns';
 
 import ChartSQLPreview, { SQLPreview } from './components/ChartSQLPreview';
+import MoveDashboardButton from './components/Dashboards/MoveDashboardButton';
 import DBSqlRowTableWithSideBar from './components/DBSqlRowTableWithSidebar';
+import LogFontSizeControl from './components/LogFontSizeControl';
 import PatternTable from './components/PatternTable';
 import { DBSearchHeatmapChart } from './components/Search/DBSearchHeatmapChart';
 import DirectTraceSidePanel from './components/Search/DirectTraceSidePanel';
+import SearchViewProvider from './components/Search/SearchViewProvider';
 import SourceSchemaPreview, {
   isSourceSchemaPreviewEnabled,
 } from './components/SourceSchemaPreview';
 import {
-  getRelativeTimeOptionLabel,
+  getLiveTimeLabel,
+  isLiveTimeLabel,
   LIVE_TAIL_DURATION_MS,
 } from './components/TimePicker/utils';
 import {
@@ -157,25 +189,41 @@ import {
 } from './utils/directTrace';
 import {
   parseAsJsonEncoded,
+  parseAsLiveUpdates,
   parseAsSortingStateString,
   parseAsStringEncoded,
 } from './utils/queryParsers';
+import api from './api';
 import { LOCAL_STORE_CONNECTIONS_KEY } from './connection';
+import { useCanEditDashboard } from './dashboardFolders';
 import { DBSearchPageAlertModal } from './DBSearchPageAlertModal';
 import { EditablePageName } from './EditablePageName';
 import { SearchConfig } from './types';
+import { useDeveloperUI } from './useDeveloperUI';
 import { FormatTime } from './useFormatTime';
+import { usePermissions } from './usePermissions';
+import { useUserPreferences } from './useUserPreferences';
 
 import searchPageStyles from '@styles/SearchPage.module.scss';
 
-const LIVE_TAIL_REFRESH_FREQUENCY_OPTIONS = [
-  { value: '1000', label: '1s' },
-  { value: '2000', label: '2s' },
-  { value: '4000', label: '4s' },
-  { value: '10000', label: '10s' },
-  { value: '30000', label: '30s' },
-];
+function chronologicalSearchOrder(
+  orderBy: string | null | undefined,
+  source: TSource | undefined,
+) {
+  if (!orderBy || source?.kind !== SourceKind.Log) return orderBy ?? undefined;
+  const config = buildSearchChartConfig(source, { orderBy, where: '' });
+  // The shared ordering check reads only orderBy/timestampValueExpression;
+  // search defaults do not have a time range yet.
+  return isTimestampExpressionInFirstOrderBy(
+    config as BuilderChartConfigWithDateRange,
+  )
+    ? (chronologicalLogConfig(config).orderBy as string)
+    : orderBy;
+}
+
 const DEFAULT_REFRESH_FREQUENCY = 10000;
+// About two rows, so a touchpad twitch does not stop live updates.
+const LIVE_PAUSE_SCROLL_PX = 40;
 
 const ALLOWED_SOURCE_KINDS = [SourceKind.Log, SourceKind.Trace];
 const SearchConfigSchema = z.object({
@@ -184,25 +232,17 @@ const SearchConfigSchema = z.object({
   where: z.string(),
   whereLanguage: z.enum(['sql', 'lucene']),
   orderBy: z.string(),
-  filters: z.array(
-    z.union([
-      z.object({
-        type: z.literal('sql_ast'),
-        operator: z.enum(['=', '<', '>', '>=', '<=', '!=']),
-        left: z.string(),
-        right: z.string(),
-      }),
-      z.object({
-        type: z.enum(['sql', 'lucene']),
-        condition: z.string(),
-      }),
-    ]),
-  ),
+  filters: z.array(FilterSchema),
 });
 
 type SearchConfigFromSchema = z.infer<typeof SearchConfigSchema>;
 
 const QUERY_KEY_PREFIX = 'search';
+// Counting a long range outlives the search itself, so it must not hold up the
+// elapsed time or live updates, which watch every query under QUERY_KEY_PREFIX.
+const LONG_RANGE_COUNT_KEY_PREFIX = 'search-long-range-count';
+const LONG_RANGE_COUNT_BUDGET_MS = 30_000;
+const NO_SEARCH_PINS: SearchFilterPin[] = [];
 
 // Clicks inside the results panel keep the row side panel open (so users can
 // scroll the table or select a different row); clicks anywhere else on the page
@@ -270,26 +310,6 @@ function NewSourceModal({
   );
 }
 
-function ResumeLiveTailButton({
-  handleResumeLiveTail,
-}: {
-  handleResumeLiveTail: () => void;
-}) {
-  const { themeName } = useAppTheme();
-  const variant = themeName === 'clickstack' ? 'secondary' : 'primary';
-
-  return (
-    <Button
-      size="compact-xs"
-      variant={variant}
-      onClick={handleResumeLiveTail}
-      leftSection={<IconBolt size={14} />}
-    >
-      Resume Live Tail
-    </Button>
-  );
-}
-
 function SearchSubmitButton({
   isFormStateDirty,
 }: {
@@ -329,7 +349,15 @@ function SearchResultsCountGroup({
   onExpandFilters,
   histogramTimeChartConfig,
   enableParallelQueries,
+  queryKeyPrefix = QUERY_KEY_PREFIX,
+  chunkTimeBudgetMs,
+  onFirstCount,
+  enabled = true,
 }: {
+  queryKeyPrefix?: string;
+  chunkTimeBudgetMs?: number;
+  onFirstCount?: () => void;
+  enabled?: boolean;
   isFilterSidebarCollapsed: boolean;
   onExpandFilters: () => void;
   histogramTimeChartConfig: BuilderChartConfigWithDateRange;
@@ -342,8 +370,11 @@ function SearchResultsCountGroup({
       )}
       <SearchTotalCountChart
         config={histogramTimeChartConfig}
-        queryKeyPrefix={QUERY_KEY_PREFIX}
+        queryKeyPrefix={queryKeyPrefix}
+        chunkTimeBudgetMs={chunkTimeBudgetMs}
+        onFirstCount={onFirstCount}
         enableParallelQueries={enableParallelQueries}
+        enabled={enabled}
       />
     </Group>
   );
@@ -366,12 +397,17 @@ export function SearchNumRows({
 }) {
   const [statsOpened, { open: openStats, close: closeStats }] =
     useDisclosure(false);
-  const { data, isLoading, error } = useExplainQuery(config, {
-    enabled,
-    // Keep the previous row count on screen while a new EXPLAIN runs so the
-    // "Scanned Rows" value doesn't flash a loading state on every live-tail
-    // poll (each poll changes the dateRange, and thus the query key).
-    placeholderData: keepPreviousData,
+  const {
+    data,
+    isFetching: isLoading,
+    error,
+    refetch: estimateRows,
+  } = useExplainQuery(config, {
+    // Planning a text-index query can itself read substantial remote data.
+    enabled: false,
+    placeholderData: undefined,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
 
   if (!enabled) {
@@ -395,7 +431,26 @@ export function SearchNumRows({
         title={sqlConfig != null ? 'Generated SQL (Timeline)' : 'Generated SQL'}
         size="xl"
       >
-        <ChartSQLPreview config={sqlConfig ?? config} enableCopy />
+        <Stack gap="sm">
+          <ChartSQLPreview config={sqlConfig ?? config} enableCopy />
+          <Group gap="xs">
+            <Button
+              variant="secondary"
+              size="xs"
+              loading={isLoading}
+              onClick={() => void estimateRows()}
+            >
+              Estimate scanned rows
+            </Button>
+            <Text size="xs" c="dimmed">
+              {error
+                ? 'Estimate unavailable'
+                : numRows != null
+                  ? `Estimated rows to scan: ${Number(numRows).toLocaleString()}`
+                  : null}
+            </Text>
+          </Group>
+        </Stack>
       </Modal>
       <Group gap={4} align="center">
         <Text size="xs">
@@ -735,12 +790,12 @@ function useLiveUpdate({
   // When the user comes back to the app after switching tabs, we immediately refresh the list.
   useEffect(() => {
     if (refreshOnVisible && isDocumentVisible) {
-      if (!pause) {
+      if (isLive && !pause) {
         refresh();
       }
       setRefreshOnVisible(false);
     }
-  }, [refreshOnVisible, isDocumentVisible, pause, refresh]);
+  }, [refreshOnVisible, isDocumentVisible, isLive, pause, refresh]);
 
   const intervalRef = useRef<number | null>(null);
   useEffect(() => {
@@ -795,8 +850,10 @@ function useSearchedConfigToChartConfig(
 
   return useMemo(() => {
     if (sourceObj != null) {
-      const resolvedOrderBy =
-        orderBy || defaultSearchConfig?.orderBy || defaultOrderBy;
+      const resolvedOrderBy = chronologicalSearchOrder(
+        orderBy || defaultSearchConfig?.orderBy || defaultOrderBy,
+        sourceObj,
+      );
 
       const chartConfig = buildSearchChartConfig(sourceObj, {
         where,
@@ -869,18 +926,18 @@ export function useDefaultOrderBy(sourceID: string | undefined | null) {
   });
   const { data: tableMetadata } = useTableMetadata(tcFromSource(source));
 
-  // When source changes, make sure select and orderby fields are set to default
-  return useMemo(() => {
-    // If no source, return undefined so that the orderBy is not set incorrectly
-    if (!source) return undefined;
-    const trimmedOrderBy = source.orderByExpression?.trim();
-    if (trimmedOrderBy) return trimmedOrderBy;
-    return optimizeDefaultOrderBy(
-      source?.timestampValueExpression ?? '',
+  // If no source, return undefined so that the orderBy is not set incorrectly.
+  if (!source) return undefined;
+  const trimmedOrderBy = source.orderByExpression?.trim();
+  if (trimmedOrderBy) return chronologicalSearchOrder(trimmedOrderBy, source);
+  return chronologicalSearchOrder(
+    optimizeDefaultOrderBy(
+      source.timestampValueExpression ?? '',
       source.displayedTimestampValueExpression,
       tableMetadata?.sorting_key,
-    );
-  }, [source, tableMetadata]);
+    ),
+    source,
+  );
 }
 
 function formatDroppedFiltersMessage(count: number): string {
@@ -999,14 +1056,49 @@ export function useSearchTelemetry({
   return { searchElapsedMs: completedSearch?.latency_ms ?? null };
 }
 
-export function DBSearchPage() {
+export function DBSearchPage({ dashboard }: { dashboard?: Dashboard } = {}) {
+  return (
+    <SearchViewProvider
+      key={dashboard?.id ?? 'search'}
+      dashboardId={dashboard?.id}
+      view={dashboard?.searchView}
+    >
+      <SearchPageContents dashboard={dashboard} />
+    </SearchViewProvider>
+  );
+}
+
+function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
+  const { canManageShared } = usePermissions();
+  const { data: me } = api.useMe();
+  const pinOwner = IS_LOCAL_MODE
+    ? 'local'
+    : me?.id && me.team.id && `${me.team.id}:${me.id}`;
+  const [pinsByOwner, setPinsByOwner] = useLocalStorage<
+    Record<string, SearchFilterPin[]>
+  >('hdx-search-filter-pins', {});
+  const searchPins = (pinOwner && pinsByOwner?.[pinOwner]) || NO_SEARCH_PINS;
+  const updateSearchPins = useCallback(
+    (update: (previous: SearchFilterPin[]) => SearchFilterPin[]) => {
+      if (!pinOwner) return;
+      setPinsByOwner(previous => ({
+        ...previous,
+        [pinOwner]: update(previous?.[pinOwner] ?? NO_SEARCH_PINS),
+      }));
+    },
+    [pinOwner, setPinsByOwner],
+  );
+  const canEditDashboard = useCanEditDashboard(dashboard);
+  const developerUI = useDeveloperUI();
   const brandName = useBrandDisplayName();
   const defaultTimeRange = useDefaultTimeRange('Past 15m');
 
   // Next router is laggy behind window.location, which causes race
   // conditions with useQueryStates, so we'll parse it directly
   const paths = window.location.pathname.split('/');
-  const savedSearchId = paths.length === 3 ? paths[2] : null;
+  const savedSearchId =
+    dashboard?.id ??
+    (paths.length === 3 && paths[1] === 'search' ? paths[2] : null);
 
   const [rawSearchedConfig, setSearchedConfig] = useQueryStates(queryStateMap);
 
@@ -1028,12 +1120,29 @@ export function DBSearchPage() {
     parseAsStringEncoded,
   );
 
-  const { data: savedSearch } = useSavedSearch(
+  const { data: remoteSavedSearch } = useSavedSearch(
     { id: `${savedSearchId}` },
     {
-      enabled: savedSearchId != null,
+      enabled: savedSearchId != null && !dashboard,
     },
   );
+  const savedSearch = useMemo(
+    () =>
+      dashboard?.searchView
+        ? {
+            ...dashboard.searchView.search,
+            id: dashboard.id,
+            name: dashboard.name,
+            tags: dashboard.tags,
+            createdBy: dashboard.createdBy,
+            updatedBy: dashboard.updatedBy,
+            updatedAt: dashboard.updatedAt,
+          }
+        : remoteSavedSearch,
+    [dashboard, remoteSavedSearch],
+  );
+  const updateDashboard = useUpdateDashboard();
+  const deleteDashboard = useDeleteDashboard();
 
   const { data: sources } = useSources();
   const [lastSelectedSourceId, setLastSelectedSourceId] = useLocalStorage(
@@ -1049,7 +1158,7 @@ export function DBSearchPage() {
       ? ''
       : (searchedConfig.source ?? '');
 
-  const [analysisMode, setAnalysisMode] = useQueryState(
+  const [requestedAnalysisMode, setAnalysisMode] = useQueryState(
     'mode',
     parseAsStringEnum<'results' | 'delta' | 'pattern'>([
       'results',
@@ -1057,6 +1166,10 @@ export function DBSearchPage() {
       'pattern',
     ]).withDefault('results'),
   );
+
+  const analysisMode = developerUI.analysisMode
+    ? requestedAnalysisMode
+    : 'results';
 
   const [patternColumn, setPatternColumn] = useQueryState(
     'patternColumn',
@@ -1069,9 +1182,11 @@ export function DBSearchPage() {
     setDraftPatternColumn(patternColumn ?? '');
   }, [patternColumn]);
 
-  const [isLive, setIsLive] = useQueryState(
-    'isLive',
-    parseAsBoolean.withDefault(true),
+  const [isLive, setIsLive] = useQueryState('isLive', parseAsLiveUpdates);
+  // A "Last 5 minutes" range, as opposed to chosen dates. Live is always one.
+  const [relativeTime, setRelativeTime] = useQueryState(
+    'relativeTime',
+    parseAsBoolean,
   );
 
   useEffect(() => {
@@ -1081,18 +1196,19 @@ export function DBSearchPage() {
   }, [analysisMode, setIsLive]);
 
   const [isFilterSidebarCollapsed, setIsFilterSidebarCollapsed] =
-    useLocalStorage<boolean>('isFilterSidebarCollapsed', false);
+    useSearchViewPreference<boolean>('isFilterSidebarCollapsed', false);
 
-  const [denoiseResults, _setDenoiseResults] = useQueryState(
+  const [requestedDenoiseResults, _setDenoiseResults] = useQueryState(
     'denoise',
     parseAsBoolean.withDefault(false),
   );
+  const denoiseResults =
+    developerUI.filters && developerUI.denoise && requestedDenoiseResults;
   const setDenoiseResults = useCallback(
     (value: boolean) => {
-      setIsLive(false);
       _setDenoiseResults(value);
     },
-    [setIsLive, _setDenoiseResults],
+    [_setDenoiseResults],
   );
 
   // Get default source
@@ -1101,7 +1217,7 @@ export function DBSearchPage() {
     [sources, lastSelectedSourceId],
   );
 
-  const { control, setValue, reset, handleSubmit, formState } =
+  const { control, getValues, setValue, reset, handleSubmit, formState } =
     useForm<SearchConfigFromSchema>({
       values: {
         select: searchedConfig.select || '',
@@ -1151,24 +1267,46 @@ export function DBSearchPage() {
       whereLanguage: _savedSearch?.whereLanguage ?? 'lucene',
       source: _savedSearch?.source,
       filters: _savedSearch?.filters ?? [],
-      orderBy: _savedSearch?.orderBy || defaultOrderBy,
+      orderBy: chronologicalSearchOrder(
+        _savedSearch?.orderBy || defaultOrderBy,
+        searchedSource,
+      ),
     };
   }, [searchedSource, inputSource, savedSearch, defaultOrderBy, savedSearchId]);
+  useEffect(() => {
+    const normalized = chronologicalSearchOrder(
+      searchedConfig.orderBy,
+      searchedSource,
+    );
+    if (normalized && normalized !== searchedConfig.orderBy) {
+      setSearchedConfig({ orderBy: normalized });
+      setValue('orderBy', normalized);
+    }
+  }, [searchedConfig.orderBy, searchedSource, setSearchedConfig, setValue]);
 
   // const { data: inputSourceObj } = useSource({ id: inputSource });
   const { data: inputSourceObjs } = useSources();
   const inputSourceObj = inputSourceObjs?.find(s => s.id === inputSource);
 
-  const [displayedTimeInputValue, setDisplayedTimeInputValue] =
-    useState('Live Tail');
+  const [interval, setInterval] = useQueryState(
+    'liveInterval',
+    parseAsInteger.withDefault(LIVE_TAIL_DURATION_MS),
+  );
+
+  const [displayedTimeInputValue, setDisplayedTimeInputValue] = useState(() =>
+    getLiveTimeLabel(interval),
+  );
+
+  const [linkedFrom] = useQueryState('from', parseAsFloat);
+  const isRelativeRange = isLive || (relativeTime ?? linkedFrom == null);
 
   const { isReady, searchedTimeRange, onSearch, onTimeRangeSelect } =
     useNewTimeQuery({
       initialDisplayValue: 'Live Tail',
       initialTimeRange: defaultTimeRange,
-      showRelativeInterval: isLive ?? true,
+      showRelativeInterval: isRelativeRange,
       setDisplayedTimeInputValue,
-      updateInput: !isLive,
+      updateInput: false,
     });
 
   // Sync url state back with form state
@@ -1264,8 +1402,23 @@ export function DBSearchPage() {
     };
   }, []);
 
+  const {
+    userPreferences: { isUTC, timeFormat },
+  } = useUserPreferences();
+  const timeLabel = isRelativeRange
+    ? getLiveTimeLabel(interval)
+    : formatSearchRange(searchedTimeRange, { isUTC, timeFormat });
   const onSubmit = useCallback(() => {
-    onSearch(displayedTimeInputValue);
+    if (isRelativeRange && isLiveTimeLabel(displayedTimeInputValue, interval)) {
+      onTimeRangeSelect(...parseRelativeTimeQuery(interval), null);
+    } else if (displayedTimeInputValue !== timeLabel) {
+      // Typing a range over the relative label means the user wants that range.
+      if (isRelativeRange) {
+        setIsLive(false);
+        setRelativeTime(false);
+      }
+      onSearch(displayedTimeInputValue);
+    }
     handleSubmit(
       ({ select, where, whereLanguage, source, filters, orderBy }) => {
         setSearchedConfig({
@@ -1285,7 +1438,13 @@ export function DBSearchPage() {
     handleSubmit,
     setSearchedConfig,
     displayedTimeInputValue,
+    interval,
+    timeLabel,
+    isRelativeRange,
+    setIsLive,
+    setRelativeTime,
     onSearch,
+    onTimeRangeSelect,
     setQueryErrors,
     draftPatternColumn,
     setPatternColumn,
@@ -1294,10 +1453,13 @@ export function DBSearchPage() {
   const debouncedSubmit = useDebouncedCallback(onSubmit, 1000);
   const handleSetFilters = useCallback(
     (filters: Filter[]) => {
-      setValue('filters', filters);
+      setValue('filters', [
+        ...filters,
+        ...getValues('filters').filter(getToolbarSearchTerm),
+      ]);
       debouncedSubmit();
     },
-    [debouncedSubmit, setValue],
+    [debouncedSubmit, getValues, setValue],
   );
 
   // Top-level column names for the active source, used to quote
@@ -1310,6 +1472,48 @@ export function DBSearchPage() {
     },
     { enabled: !!inputSourceObj },
   );
+  const toolbarFields = useMemo(
+    () =>
+      new Map(
+        inputSourceColumns
+          ?.filter(column =>
+            /^(?:(?:Nullable|LowCardinality)\()*(?:JSON|Map\(|String|FixedString|Enum|U?Int|Float|Decimal|UUID|IPv[46])/.test(
+              column.type,
+            ),
+          )
+          .map(column => [column.name, column.type]),
+      ),
+    [inputSourceColumns],
+  );
+  const updateToolbarTerm = useCallback(
+    (previous: ToolbarSearchTerm | undefined, next?: ToolbarSearchTerm) => {
+      const filters = getValues('filters').filter(filter => {
+        const term = getToolbarSearchTerm(filter);
+        return !term || !previous || !sameToolbarSearchTerm(term, previous);
+      });
+      const nextType = next && toolbarFields.get(next.column);
+      if (
+        next &&
+        nextType &&
+        !filters.some(filter => {
+          const term = getToolbarSearchTerm(filter);
+          return term && sameToolbarSearchTerm(term, next);
+        })
+      ) {
+        filters.push(buildToolbarSearchTerm(next, nextType));
+      }
+      setValue('filters', filters, { shouldDirty: true });
+      debouncedSubmit();
+    },
+    [debouncedSubmit, getValues, setValue, toolbarFields],
+  );
+  const clearToolbarTerms = useCallback(() => {
+    setValue(
+      'filters',
+      getValues('filters').filter(filter => !getToolbarSearchTerm(filter)),
+    );
+    debouncedSubmit();
+  }, [debouncedSubmit, getValues, setValue]);
   const knownColumns = useMemo(
     () =>
       inputSourceColumns
@@ -1347,9 +1551,35 @@ export function DBSearchPage() {
     useResolvedDateTimeColumns(inputSourceColumns);
 
   const filters = useWatch({ name: 'filters', control });
+  const handleQueryEdit = useCallback(
+    (query: string, remainingFilters: Filter[]) => {
+      setValue('where', query, { shouldDirty: true });
+      setValue('filters', remainingFilters, { shouldDirty: true });
+    },
+    [setValue],
+  );
+  const handleQueryLanguageChange = useCallback(
+    (language: 'sql' | 'lucene') => {
+      setValue('whereLanguage', language, { shouldDirty: true });
+    },
+    [setValue],
+  );
+  const [, , , , , ensureSummaryField] = useSummaryFields(inputSourceObj?.id);
+  const handleFilterApplied = useCallback(
+    (property: string) => {
+      if (inputSourceObj?.kind === SourceKind.Log) ensureSummaryField(property);
+    },
+    [inputSourceObj?.kind, ensureSummaryField],
+  );
+
+  const sidebarFilters = useMemo(
+    () => filters?.filter(filter => !getToolbarSearchTerm(filter)),
+    [filters],
+  );
   const searchFilters = useSearchPageFilterState({
-    searchQuery: filters ?? undefined,
+    searchQuery: sidebarFilters,
     onFilterChange: handleSetFilters,
+    onFilterApplied: handleFilterApplied,
     dateTimeColumns,
     knownColumns,
   });
@@ -1394,6 +1624,12 @@ export function DBSearchPage() {
           if (savedSearchId == null || savedSearch?.source !== watchedSource) {
             setValue('select', '');
             setValue('orderBy', '');
+            setValue(
+              'filters',
+              getValues('filters').filter(
+                filter => !getToolbarSearchTerm(filter),
+              ),
+            );
             // Defer filter clearing: wait until the new source's columns load,
             // then keep filters whose root column exists on the new schema.
             pendingFilterReconcileRef.current = watchedSource ?? null;
@@ -1412,6 +1648,7 @@ export function DBSearchPage() {
     }
   }, [
     watchedSource,
+    getValues,
     setValue,
     savedSearch,
     savedSearchId,
@@ -1447,37 +1684,50 @@ export function DBSearchPage() {
     }
   }, [watchedSource, watchedSourceColumns, retainCompatibleFilters]);
 
-  const onTableScroll = useCallback(
-    (scrollTop: number) => {
-      // If the user scrolls a bit down, kick out of live mode
-      if (scrollTop > 16 && isLive) {
-        setIsLive(false);
-      }
-    },
-    [isLive, setIsLive],
-  );
-
-  const onSidebarOpen = useCallback(() => {
-    setIsLive(false);
-  }, [setIsLive]);
-
   const [modelFormExpanded, setModelFormExpanded] = useState(false); // Used in local mode
   const [saveSearchModalState, setSaveSearchModalState] = useState<
     'create' | 'update' | undefined
   >(undefined);
+  const resultFilters = useMemo(() => {
+    const existing = searchedConfig.filters ?? [];
+    if (chartSourceId !== inputSource || searchPins.length === 0)
+      return existing;
+    const appliedPins = buildPinnedSearchFilters(
+      searchPins,
+      toolbarFields,
+      existing,
+    );
+    return appliedPins.length ? [...existing, ...appliedPins] : existing;
+  }, [
+    chartSourceId,
+    inputSource,
+    searchPins,
+    searchedConfig.filters,
+    toolbarFields,
+  ]);
+
   const chartSearchConfig = useMemo(
     () => ({
-      select: searchedConfig.select ?? '',
+      select:
+        !canManageShared &&
+        searchedSource?.kind === SourceKind.Log &&
+        searchedConfig.select == null
+          ? readableLogColumns(defaultSearchConfig.select ?? '', knownColumns)
+          : (searchedConfig.select ?? ''),
       source: chartSourceId,
       where: searchedConfig.where ?? '',
       whereLanguage:
         searchedConfig.whereLanguage ?? getStoredLanguage() ?? 'lucene',
-      filters: searchedConfig.filters ?? [],
+      filters: resultFilters,
       orderBy: searchedConfig.orderBy ?? '',
     }),
     [
       chartSourceId,
-      searchedConfig.filters,
+      canManageShared,
+      searchedSource?.kind,
+      defaultSearchConfig.select,
+      knownColumns,
+      resultFilters,
       searchedConfig.orderBy,
       searchedConfig.select,
       searchedConfig.where,
@@ -1590,64 +1840,105 @@ export function DBSearchPage() {
   // State for collapsing all expanded rows when resuming live tail
   const [collapseAllRows, setCollapseAllRows] = useState(false);
 
-  const [interval, setInterval] = useQueryState(
-    'liveInterval',
-    parseAsInteger.withDefault(LIVE_TAIL_DURATION_MS),
-  );
-
-  const [refreshFrequency, setRefreshFrequency] = useQueryState(
+  const [refreshFrequency] = useQueryState(
     'refreshFrequency',
     parseAsInteger.withDefault(DEFAULT_REFRESH_FREQUENCY),
   );
 
-  const updateRelativeTimeInputValue = useCallback((interval: number) => {
-    const label = getRelativeTimeOptionLabel(interval);
-    if (label) {
-      setDisplayedTimeInputValue(label);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (isReady && isLive) {
-      updateRelativeTimeInputValue(interval);
-    }
-    // we only want this to run on initial mount
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [updateRelativeTimeInputValue, searchedConfig.source, isReady]);
-
-  useLiveUpdate({
-    isLive,
-    interval,
-    refreshFrequency,
-    onTimeRangeSelect,
-    pause: isAnyQueryFetching || !queryReady || !isTabVisible,
+  const { exportView, saveView } = useSearchDashboardExport({
+    dashboard,
+    name: savedSearch?.name ?? 'Logging dashboard',
+    tags: savedSearch?.tags ?? [],
+    search: {
+      ...chartSearchConfig,
+      select: chartSearchConfig.select || defaultSearchConfig.select || '',
+      orderBy: chartSearchConfig.orderBy || defaultSearchConfig.orderBy,
+    },
+    time: {
+      from: searchedTimeRange[0].getTime(),
+      to: searchedTimeRange[1].getTime(),
+      isLive,
+      isRelative: isRelativeRange,
+      liveInterval: interval,
+      refreshFrequency,
+    },
+    analysisMode,
+    patternColumn,
+    denoise: denoiseResults,
   });
 
-  // This ensures we only render this conditionally on the client
-  // otherwise we get SSR hydration issues
-  const [shouldShowLiveModeHint, setShouldShowLiveModeHint] = useState(false);
-  useEffect(() => {
-    setShouldShowLiveModeHint(isLive === false);
-  }, [isLive]);
+  // Save what the page shows, including edits that were not run yet.
+  const saveDashboardView = () => {
+    const { select, where, whereLanguage, orderBy, filters } = getValues();
+    const pinned = resultFilters.slice(searchedConfig.filters?.length ?? 0);
+    void saveView({
+      where,
+      whereLanguage: whereLanguage ?? chartSearchConfig.whereLanguage,
+      select: select || defaultSearchConfig.select || '',
+      orderBy: orderBy || defaultSearchConfig.orderBy,
+      filters: [...(filters ?? []), ...pinned],
+    });
+    onSubmit();
+  };
 
-  // Callback to handle when rows are expanded - kick user out of live tail
-  const onExpandedRowsChange = useCallback(
-    (hasExpandedRows: boolean) => {
-      if (hasExpandedRows && isLive) {
-        setIsLive(false);
+  // The range can also change from a link, a chart or the Back button, so the
+  // label follows the range itself.
+  useEffect(() => {
+    if (isReady) setDisplayedTimeInputValue(timeLabel);
+  }, [isReady, timeLabel, searchedConfig.source]);
+
+  // Running a search writes dates to the URL, so record a relative range there
+  // too. Pausing live keeps it; only choosing dates ends it.
+  useEffect(() => {
+    if (isReady && isRelativeRange && directTraceId == null) {
+      void setRelativeTime(true);
+    }
+  }, [directTraceId, isReady, isRelativeRange, setRelativeTime]);
+
+  // An opened link carries the window from when it was copied; move it to now.
+  const relativeRangeOpenedRef = useRef(false);
+  useEffect(() => {
+    if (!isReady || relativeRangeOpenedRef.current) return;
+    relativeRangeOpenedRef.current = true;
+    if (relativeTime && directTraceId == null) {
+      onTimeRangeSelect(...parseRelativeTimeQuery(interval), null);
+    }
+  }, [directTraceId, interval, isReady, onTimeRangeSelect, relativeTime]);
+
+  // Like a terminal, reading older lines stops the stream: a refresh replaces
+  // the newest-first list and would slide other logs under the reader.
+  const rangeBeforeRefreshRef = useRef<[Date, Date] | null>(null);
+  const onLiveRefresh = useCallback(
+    (start: Date, end: Date) => {
+      rangeBeforeRefreshRef.current = searchedTimeRange;
+      onTimeRangeSelect(start, end, null);
+    },
+    [onTimeRangeSelect, searchedTimeRange],
+  );
+  const isNewestFirst =
+    chartConfig != null && isDescendingLogConfig(chartConfig);
+  const onTableScroll = useCallback(
+    (scrollTop: number, isShowingPreviousRange: boolean) => {
+      if (!isLive || !isNewestFirst || scrollTop < LIVE_PAUSE_SCROLL_PX) return;
+      setIsLive(false);
+      // Stay on the logs being read, not on the refresh still in flight.
+      if (isShowingPreviousRange && rangeBeforeRefreshRef.current) {
+        onTimeRangeSelect(...rangeBeforeRefreshRef.current, null);
       }
     },
-    [isLive, setIsLive],
+    [isLive, isNewestFirst, onTimeRangeSelect, setIsLive],
   );
 
-  const handleResumeLiveTail = useCallback(() => {
-    setIsLive(true);
-    updateRelativeTimeInputValue(interval);
-    // Trigger collapsing all expanded rows
-    setCollapseAllRows(true);
-    // Reset the collapse trigger after a short delay
-    setTimeout(() => setCollapseAllRows(false), 100);
-  }, [interval, updateRelativeTimeInputValue, setIsLive]);
+  useLiveUpdate({
+    // Ascending logs use explicit chronological navigation. Descending logs
+    // use standard pagination and need the timer to keep the latest range fresh.
+    isLive:
+      isLive && (searchedSource?.kind !== SourceKind.Log || isNewestFirst),
+    interval,
+    refreshFrequency,
+    onTimeRangeSelect: onLiveRefresh,
+    pause: isAnyQueryFetching || !queryReady || !isTabVisible,
+  });
 
   const dbSqlRowTableConfig = useMemo(() => {
     if (chartConfig == null) {
@@ -1659,6 +1950,49 @@ export function DBSearchPage() {
       dateRange: searchedTimeRange,
     };
   }, [chartConfig, searchedTimeRange]);
+
+  const searchScope = JSON.stringify(dbSqlRowTableConfig);
+  const { ready: backgroundReady, markReady: onInitialResultsReady } =
+    useInitialResultsGate(
+      searchScope,
+      searchedSource?.kind === SourceKind.Log && analysisMode === 'results',
+    );
+
+  const [loadedHistogramScope, setLoadedHistogramScope] = useState<string>();
+  if (
+    loadedHistogramScope !== undefined &&
+    loadedHistogramScope !== searchScope
+  ) {
+    setLoadedHistogramScope(undefined);
+  }
+  const isLongLogRange =
+    searchedSource?.kind === SourceKind.Log &&
+    searchedTimeRange[1].getTime() - searchedTimeRange[0].getTime() >
+      AUTO_HISTOGRAM_MAX_HOURS * 60 * 60 * 1000;
+  // Pattern mining needs the complete total, so it still waits to be asked.
+  const histogramDeferred =
+    isLongLogRange && loadedHistogramScope !== searchScope;
+  const countInSteps = isLongLogRange && analysisMode === 'results';
+  const histogramDateRange = useHeldDateRange(
+    searchedTimeRange,
+    JSON.stringify(chartConfig),
+    countInSteps && !!isLive,
+  );
+  const countProgressProps = countInSteps
+    ? {
+        queryKeyPrefix: LONG_RANGE_COUNT_KEY_PREFIX,
+        chunkTimeBudgetMs: LONG_RANGE_COUNT_BUDGET_MS,
+      }
+    : { queryKeyPrefix: QUERY_KEY_PREFIX };
+  const loadHistogramButton = (
+    <Button
+      variant="secondary"
+      size="compact-xs"
+      onClick={() => setLoadedHistogramScope(searchScope)}
+    >
+      Load chart
+    </Button>
+  );
 
   // Stable key for persisting column widths in localStorage. Scoped per saved
   // search when one is loaded, else per source for ad-hoc searches.
@@ -1761,9 +2095,10 @@ export function DBSearchPage() {
 
     directTraceRangeAppliedRef.current = directTraceId;
     setIsLive(false);
+    setRelativeTime(false);
     const [start, end] = getDefaultDirectTraceDateRange();
     onTimeRangeSelect(start, end, null);
-  }, [directTraceId, isReady, onTimeRangeSelect, setIsLive]);
+  }, [directTraceId, isReady, onTimeRangeSelect, setIsLive, setRelativeTime]);
 
   useEffect(() => {
     if (!directTraceId || !directTraceSource) {
@@ -1835,7 +2170,7 @@ export function DBSearchPage() {
       ],
       orderBy: undefined,
       granularity: 'auto',
-      dateRange: searchedTimeRange,
+      dateRange: histogramDateRange,
       displayType: DisplayType.StackedBar,
       with: aliasWith,
       // Preserve the original table select string for "View Events" links
@@ -1855,7 +2190,7 @@ export function DBSearchPage() {
     chartConfig,
     searchedSource,
     aliasWith,
-    searchedTimeRange,
+    histogramDateRange,
     searchedConfig.select,
   ]);
 
@@ -1870,7 +2205,6 @@ export function DBSearchPage() {
 
   const onSortingChange = useCallback(
     (sortState: SortingState | null) => {
-      setIsLive(false);
       const sort = sortState?.at(0);
       setSearchedConfig({
         orderBy: sort
@@ -1878,7 +2212,7 @@ export function DBSearchPage() {
           : defaultSearchConfig.orderBy,
       });
     },
-    [setIsLive, defaultSearchConfig.orderBy, setSearchedConfig],
+    [defaultSearchConfig.orderBy, setSearchedConfig],
   );
   // Parse the orderBy string into a SortingState. We need the string
   // version in other places so we keep this parser separate.
@@ -1891,10 +2225,11 @@ export function DBSearchPage() {
 
   const handleTimeRangeSelect = useCallback(
     (d1: Date, d2: Date) => {
-      onTimeRangeSelect(d1, d2);
+      onTimeRangeSelect(d1, d2, null);
       setIsLive(false);
+      setRelativeTime(false);
     },
-    [onTimeRangeSelect, setIsLive],
+    [onTimeRangeSelect, setIsLive, setRelativeTime],
   );
 
   // Focus a chart series into the actual search. The histogram is grouped by
@@ -1949,6 +2284,11 @@ export function DBSearchPage() {
   const rowTableContext = useMemo(
     () => ({
       onPropertyAddClick: searchFilters.setFilterValue,
+      onAddSummaryField:
+        searchedSource?.kind === SourceKind.Log &&
+        searchedSource.id === inputSourceObj?.id
+          ? ensureSummaryField
+          : undefined,
       displayedColumns,
       toggleColumn,
       generateSearchUrl,
@@ -1959,6 +2299,8 @@ export function DBSearchPage() {
     }),
     [
       searchFilters.setFilterValue,
+      ensureSummaryField,
+      inputSourceObj?.id,
       searchedSource,
       dbSqlRowTableConfig,
       displayedColumns,
@@ -1979,19 +2321,42 @@ export function DBSearchPage() {
   const onTimePickerSearch = useCallback(
     (range: string) => {
       setIsLive(false);
+      setRelativeTime(false);
       onSearch(range);
     },
-    [setIsLive, onSearch],
+    [setIsLive, setRelativeTime, onSearch],
   );
 
   const onTimePickerRelativeSearch = useCallback(
     (rangeMs: number) => {
-      const _range = parseRelativeTimeQuery(rangeMs);
-      setIsLive(true);
       setInterval(rangeMs);
-      onTimeRangeSelect(_range[0], _range[1], null);
+      setRelativeTime(true);
+      onTimeRangeSelect(...parseRelativeTimeQuery(rangeMs), null);
     },
-    [setIsLive, setInterval, onTimeRangeSelect],
+    [setInterval, setRelativeTime, onTimeRangeSelect],
+  );
+  const onJumpToNow = useCallback(() => {
+    const [start, end] = searchedTimeRange;
+    const now = parseRelativeTimeQuery(end.getTime() - start.getTime());
+    if (isRelativeRange) onTimeRangeSelect(...now, null);
+    else handleTimeRangeSelect(...now);
+  }, [
+    searchedTimeRange,
+    isRelativeRange,
+    onTimeRangeSelect,
+    handleTimeRangeSelect,
+  ]);
+  const onLiveChange = useCallback(
+    (live: boolean) => {
+      setIsLive(live);
+      if (!live) return;
+      onTimeRangeSelect(...parseRelativeTimeQuery(interval), null);
+      // Trigger collapsing all expanded rows
+      setCollapseAllRows(true);
+      // Reset the collapse trigger after a short delay
+      setTimeout(() => setCollapseAllRows(false), 100);
+    },
+    [interval, onTimeRangeSelect, setIsLive],
   );
   const directTraceFocusDate = useMemo(
     () =>
@@ -2120,8 +2485,13 @@ export function DBSearchPage() {
         <Stack mt="lg" mx="xs">
           <Group justify="space-between">
             <Breadcrumbs fz="sm">
-              <Anchor component={Link} href="/search/list" fz="sm" c="dimmed">
-                Saved Searches
+              <Anchor
+                component={Link}
+                href={dashboard ? '/dashboards' : '/search/list'}
+                fz="sm"
+                c="dimmed"
+              >
+                {dashboard ? 'Dashboards' : 'Saved Searches'}
               </Anchor>
               <Text fz="sm" c="dimmed" maw={400} truncate="end">
                 {savedSearch.name}
@@ -2156,9 +2526,17 @@ export function DBSearchPage() {
           <Group justify="space-between" align="flex-end">
             <div data-testid="saved-search-name">
               <EditablePageName
+                canEdit={dashboard ? canEditDashboard : canManageShared}
                 key={savedSearch.id}
                 name={savedSearch?.name ?? 'Untitled Search'}
                 onSave={editedName => {
+                  if (dashboard) {
+                    updateDashboard.mutate({
+                      id: dashboard.id,
+                      name: editedName,
+                    });
+                    return;
+                  }
                   updateSavedSearch.mutate({
                     id: savedSearch.id,
                     name: editedName,
@@ -2168,14 +2546,29 @@ export function DBSearchPage() {
             </div>
 
             <Group gap="xs">
+              {dashboard && <MoveDashboardButton dashboard={dashboard} />}
+              {dashboard && canEditDashboard && !canManageShared && (
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  onClick={saveDashboardView}
+                >
+                  Update dashboard
+                </Button>
+              )}
               <FavoriteButton
-                resourceType="savedSearch"
+                resourceType={dashboard ? 'dashboard' : 'savedSearch'}
                 resourceId={savedSearch.id}
               />
               <Tags
                 allowCreate
+                canEdit={dashboard ? canEditDashboard : canManageShared}
                 values={savedSearch.tags || []}
-                onChange={handleUpdateTags}
+                onChange={
+                  dashboard
+                    ? tags => updateDashboard.mutate({ id: dashboard.id, tags })
+                    : handleUpdateTags
+                }
               >
                 <Button
                   data-testid="tags-button"
@@ -2188,16 +2581,29 @@ export function DBSearchPage() {
                 </Button>
               </Tags>
 
-              <ResourceTerraformPopover
-                resource={{
-                  type: 'saved_search',
-                  id: savedSearch.id,
-                  name: savedSearch.name,
-                }}
-              />
+              {!dashboard && (
+                <ResourceTerraformPopover
+                  resource={{
+                    type: 'saved_search',
+                    id: savedSearch.id,
+                    name: savedSearch.name,
+                  }}
+                />
+              )}
 
               <SearchPageActionBar
+                isDashboard={!!dashboard}
+                canEdit={dashboard ? canEditDashboard : canManageShared}
+                onExport={exportView}
                 onClickDeleteSavedSearch={() => {
+                  if (dashboard) {
+                    deleteDashboard.mutate(dashboard.id, {
+                      onSuccess: () => {
+                        router.push('/dashboards');
+                      },
+                    });
+                    return;
+                  }
                   deleteSavedSearch.mutate(savedSearch?.id ?? '', {
                     onSuccess: () => {
                       router.push('/search/list');
@@ -2218,96 +2624,117 @@ export function DBSearchPage() {
         className={searchPageStyles.searchForm}
       >
         {/* <DevTool control={control} /> */}
-        <Flex gap="sm" px="sm" pt="sm" wrap="nowrap">
-          <SourceSelectControlled
-            key={`${savedSearchId}`}
-            size="xs"
-            control={control}
-            name="source"
-            onCreate={openNewSourceModal}
-            onEdit={onEditCurrentSource}
-            onManageSources={onManageSources}
-            onSchemaPreview={() => setIsSourceSchemaPreviewOpen(true)}
-            isSchemaPreviewEnabled={isSourceSchemaPreviewEnabled(
-              inputSourceObj,
+        <Flex gap="sm" px="sm" pt="sm" wrap="wrap" align="center">
+          {canManageShared ? (
+            <>
+              <SourceSelectControlled
+                key={`${savedSearchId}`}
+                size="xs"
+                control={control}
+                name="source"
+                onCreate={openNewSourceModal}
+                onEdit={onEditCurrentSource}
+                onManageSources={onManageSources}
+                onSchemaPreview={() => setIsSourceSchemaPreviewOpen(true)}
+                isSchemaPreviewEnabled={isSourceSchemaPreviewEnabled(
+                  inputSourceObj,
+                )}
+                allowedSourceKinds={ALLOWED_SOURCE_KINDS}
+                data-testid="source-selector"
+                style={{ minWidth: 150 }}
+              />
+              <SourceSchemaPreview
+                source={inputSourceObj}
+                controlled
+                open={isSourceSchemaPreviewOpen}
+                onClose={() => setIsSourceSchemaPreviewOpen(false)}
+              />
+            </>
+          ) : (
+            <Text size="sm" fw={500} truncate>
+              {inputSourceObj?.name}
+            </Text>
+          )}
+          <Flex
+            gap="sm"
+            align="center"
+            justify="flex-end"
+            wrap="wrap"
+            style={{ flex: '1 1 0%', minWidth: 'min(500px, 100%)' }}
+          >
+            {inputSourceObj?.kind === SourceKind.Log && (
+              <QuickIncidentGuideButton />
             )}
-            allowedSourceKinds={ALLOWED_SOURCE_KINDS}
-            data-testid="source-selector"
-            style={{ minWidth: 150 }}
-          />
-          <SourceSchemaPreview
-            source={inputSourceObj}
-            controlled
-            open={isSourceSchemaPreviewOpen}
-            onClose={() => setIsSourceSchemaPreviewOpen(false)}
-          />
-          <Box style={{ flex: '1 1 0%', minWidth: 100 }}>
-            <SQLInlineEditorControlled
-              tableConnection={inputSourceTableConnection}
-              control={control}
-              name="select"
-              defaultValue={defaultSearchConfig.select}
-              placeholder={defaultSearchConfig.select || 'SELECT Columns'}
-              onSubmit={onSubmit}
-              label="SELECT"
-              size="xs"
-              allowMultiline
+            {canManageShared && (
+              <>
+                {!savedSearchId ? (
+                  <Button
+                    data-testid="save-search-button"
+                    disabled={!canManageShared}
+                    variant="secondary"
+                    size="xs"
+                    onClick={onSaveSearch}
+                    style={{ flexShrink: 0 }}
+                  >
+                    Save
+                  </Button>
+                ) : (
+                  <Button
+                    data-testid="update-search-button"
+                    disabled={!canManageShared}
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => {
+                      if (dashboard) {
+                        saveDashboardView();
+                        return;
+                      }
+                      setSaveSearchModalState('update');
+                    }}
+                    style={{ flexShrink: 0 }}
+                  >
+                    Update
+                  </Button>
+                )}
+                {!IS_LOCAL_MODE && !dashboard && (
+                  <Button
+                    data-testid="alerts-button"
+                    disabled={!canManageShared}
+                    variant="secondary"
+                    size="xs"
+                    onClick={openAlertModal}
+                    style={{ flexShrink: 0 }}
+                  >
+                    <Group gap={4}>
+                      Alerts
+                      <AlertStatusIcon alerts={savedSearch?.alerts} />
+                    </Group>
+                  </Button>
+                )}
+              </>
+            )}
+            {searchedSource?.kind === SourceKind.Log && (
+              <ShareLogButton
+                sourceId={searchedSource.id}
+                dateRange={searchedTimeRange}
+                config={dbSqlRowTableConfig}
+              />
+            )}
+            <SearchTimeControls
+              inputValue={displayedTimeInputValue}
+              setInputValue={setDisplayedTimeInputValue}
               dateRange={searchedTimeRange}
-              sourceId={inputSource}
+              isUTC={isUTC}
+              isRelative={isRelativeRange}
+              isLive={isLive}
+              showLive={analysisMode === 'results'}
+              onSearch={onTimePickerSearch}
+              onRelativeSearch={onTimePickerRelativeSearch}
+              onFixedRange={handleTimeRangeSelect}
+              onJumpToNow={onJumpToNow}
+              onLiveChange={onLiveChange}
             />
-          </Box>
-          <Box style={{ maxWidth: 400, width: '20%' }}>
-            <SQLInlineEditorControlled
-              tableConnection={inputSourceTableConnection}
-              control={control}
-              name="orderBy"
-              defaultValue={defaultSearchConfig.orderBy}
-              onSubmit={onSubmit}
-              label="ORDER BY"
-              size="xs"
-              dateRange={searchedTimeRange}
-              sourceId={inputSource}
-            />
-          </Box>
-          <>
-            {!savedSearchId ? (
-              <Button
-                data-testid="save-search-button"
-                variant="secondary"
-                size="xs"
-                onClick={onSaveSearch}
-                style={{ flexShrink: 0 }}
-              >
-                Save
-              </Button>
-            ) : (
-              <Button
-                data-testid="update-search-button"
-                variant="secondary"
-                size="xs"
-                onClick={() => {
-                  setSaveSearchModalState('update');
-                }}
-                style={{ flexShrink: 0 }}
-              >
-                Update
-              </Button>
-            )}
-            {!IS_LOCAL_MODE && (
-              <Button
-                data-testid="alerts-button"
-                variant="secondary"
-                size="xs"
-                onClick={openAlertModal}
-                style={{ flexShrink: 0 }}
-              >
-                <Group gap={4}>
-                  Alerts
-                  <AlertStatusIcon alerts={savedSearch?.alerts} />
-                </Group>
-              </Button>
-            )}
-          </>
+          </Flex>
         </Flex>
         <SourceEditModal
           opened={modelFormExpanded}
@@ -2319,66 +2746,71 @@ export function DBSearchPage() {
           onClose={setNewSourceModalClosed}
           onCreate={onNewSourceCreate}
         />
-        <Flex gap="sm" mt="sm" px="sm" wrap="wrap">
-          <SearchWhereInput
+        <Flex gap="sm" mt="sm" px="sm" wrap="nowrap">
+          <FilterQueryInput
             tableConnection={inputSourceTableConnection}
-            control={control}
-            name="where"
+            where={inputWhere}
+            filters={filters ?? []}
+            language={inputWhereLanguage}
+            onEdit={handleQueryEdit}
+            onLanguageChange={handleQueryLanguageChange}
             onSubmit={onSubmit}
             sqlQueryHistoryType={QUERY_LOCAL_STORAGE.SEARCH_SQL}
             luceneQueryHistoryType={QUERY_LOCAL_STORAGE.SEARCH_LUCENE}
             enableHotkey
             data-testid="search-input"
-            minWidth="min(600px, 100%)"
+            minWidth="min(400px, 100%)"
             dateRange={searchedTimeRange}
             sourceId={inputSource}
             size="xs"
+            minRows={3}
           />
-          <Flex
-            gap="sm"
-            style={{ flex: '0 1 500px', minWidth: 0 }}
-            align="center"
-          >
-            <TimePicker
-              data-testid="time-picker"
-              inputValue={displayedTimeInputValue}
-              setInputValue={setDisplayedTimeInputValue}
-              onSearch={onTimePickerSearch}
-              onRelativeSearch={onTimePickerRelativeSearch}
-              showLive={analysisMode === 'results'}
-              isLiveMode={isLive}
-              // Default to relative time mode if the user has made changes to interval and reloaded.
-              defaultRelativeTimeMode={
-                isLive && interval !== LIVE_TAIL_DURATION_MS
-              }
-              width="100%"
-              size="xs"
-            />
-            {isLive && (
-              <Tooltip label="Live tail refresh interval">
-                <Box style={{ width: 80, minWidth: 80, flexShrink: 0 }}>
-                  <Select
-                    size="xs"
-                    w="100%"
-                    data={LIVE_TAIL_REFRESH_FREQUENCY_OPTIONS}
-                    value={String(refreshFrequency)}
-                    onChange={value =>
-                      setRefreshFrequency(value ? parseInt(value, 10) : null)
-                    }
-                    allowDeselect={false}
-                    comboboxProps={{
-                      withinPortal: true,
-                      zIndex: 1000,
-                    }}
-                  />
-                </Box>
-              </Tooltip>
-            )}
-            <SearchSubmitButton isFormStateDirty={formState.isDirty} />
-          </Flex>
+          <SearchSubmitButton isFormStateDirty={formState.isDirty} />
         </Flex>
+        {canManageShared && (
+          <Flex gap="sm" mt="sm" px="sm" wrap="nowrap">
+            <Box style={{ flex: '1 1 0%', minWidth: 100 }}>
+              <SQLInlineEditorControlled
+                tableConnection={inputSourceTableConnection}
+                control={control}
+                name="select"
+                defaultValue={defaultSearchConfig.select}
+                placeholder={defaultSearchConfig.select || 'SELECT Columns'}
+                onSubmit={onSubmit}
+                label="SELECT"
+                size="xs"
+                allowMultiline
+                dateRange={searchedTimeRange}
+                sourceId={inputSource}
+              />
+            </Box>
+            <Box style={{ maxWidth: 400, width: '20%' }}>
+              <SQLInlineEditorControlled
+                tableConnection={inputSourceTableConnection}
+                control={control}
+                name="orderBy"
+                defaultValue={defaultSearchConfig.orderBy}
+                onSubmit={onSubmit}
+                label="ORDER BY"
+                size="xs"
+                dateRange={searchedTimeRange}
+                sourceId={inputSource}
+              />
+            </Box>
+          </Flex>
+        )}
         <ActiveFilterPills
+          key={`${savedSearchId ?? 'search'}:${inputSource ?? ''}`}
           searchFilters={searchFilters}
+          fields={toolbarFields}
+          toolbarTerms={filters?.flatMap(filter => {
+            const term = getToolbarSearchTerm(filter);
+            return term ? [term] : [];
+          })}
+          onToolbarTermChange={updateToolbarTerm}
+          onClearToolbarTerms={clearToolbarTerms}
+          pins={searchPins}
+          onPinsChange={pinOwner ? updateSearchPins : undefined}
           chartConfig={filtersChartConfig}
           dateTimeColumns={dateTimeColumns}
           mt={6}
@@ -2433,6 +2865,7 @@ export function DBSearchPage() {
                     analysisMode={analysisMode}
                     setAnalysisMode={setAnalysisMode}
                     chartConfig={filtersChartConfig}
+                    enabled={backgroundReady}
                     sourceId={inputSourceObj?.id}
                     showDelta={
                       !!(searchedSource?.kind === SourceKind.Trace
@@ -2461,6 +2894,7 @@ export function DBSearchPage() {
                             setIsFilterSidebarCollapsed(false)
                           }
                           histogramTimeChartConfig={histogramTimeChartConfig}
+                          enabled={!histogramDeferred}
                         />
                         <SearchNumRows
                           config={{
@@ -2480,46 +2914,52 @@ export function DBSearchPage() {
                         className={searchPageStyles.timeChartContainer}
                         mih="0"
                       >
-                        <DBTimeChart
-                          sourceId={searchedConfig.source ?? undefined}
-                          showLegend={false}
-                          config={histogramTimeChartConfig}
-                          enabled={isReady}
-                          showDisplaySwitcher={false}
-                          showMVOptimizationIndicator={false}
-                          showDateRangeIndicator={false}
-                          queryKeyPrefix={QUERY_KEY_PREFIX}
-                          onTimeRangeSelect={handleTimeRangeSelect}
-                          onFocusSeries={handleFocusSeries}
+                        {histogramDeferred ? (
+                          loadHistogramButton
+                        ) : (
+                          <DBTimeChart
+                            sourceId={searchedConfig.source ?? undefined}
+                            showLegend={false}
+                            config={histogramTimeChartConfig}
+                            enabled={isReady}
+                            showDisplaySwitcher={false}
+                            showMVOptimizationIndicator={false}
+                            showDateRangeIndicator={false}
+                            queryKeyPrefix={QUERY_KEY_PREFIX}
+                            onTimeRangeSelect={handleTimeRangeSelect}
+                            onFocusSeries={handleFocusSeries}
+                          />
+                        )}
+                      </Box>
+                    )}
+                    {!histogramDeferred && (
+                      <Box flex="1" mih="0" px="sm">
+                        <PatternTable
+                          source={searchedSource}
+                          config={{
+                            ...chartConfig,
+                            dateRange: searchedTimeRange,
+                            // Carry the source's select-alias definitions so the
+                            // rebuilt pattern query can filter on aliased columns
+                            // (e.g. `ServiceName as service`) without hitting
+                            // "Unknown identifier". Mirrors the results,
+                            // histogram, and heatmap configs.
+                            with: aliasWith,
+                          }}
+                          bodyValueExpression={
+                            searchedSource
+                              ? (getEventBody(searchedSource) ?? '')
+                              : (chartConfig.implicitColumnExpression ?? '')
+                          }
+                          patternColumn={patternColumn}
+                          draftPatternColumn={draftPatternColumn}
+                          onDraftPatternColumnChange={setDraftPatternColumn}
+                          onSubmit={onSubmit}
+                          totalCountConfig={histogramTimeChartConfig}
+                          totalCountQueryKeyPrefix={QUERY_KEY_PREFIX}
                         />
                       </Box>
                     )}
-                    <Box flex="1" mih="0" px="sm">
-                      <PatternTable
-                        source={searchedSource}
-                        config={{
-                          ...chartConfig,
-                          dateRange: searchedTimeRange,
-                          // Carry the source's select-alias definitions so the
-                          // rebuilt pattern query can filter on aliased columns
-                          // (e.g. `ServiceName as service`) without hitting
-                          // "Unknown identifier". Mirrors the results,
-                          // histogram, and heatmap configs.
-                          with: aliasWith,
-                        }}
-                        bodyValueExpression={
-                          searchedSource
-                            ? (getEventBody(searchedSource) ?? '')
-                            : (chartConfig.implicitColumnExpression ?? '')
-                        }
-                        patternColumn={patternColumn}
-                        draftPatternColumn={draftPatternColumn}
-                        onDraftPatternColumnChange={setDraftPatternColumn}
-                        onSubmit={onSubmit}
-                        totalCountConfig={histogramTimeChartConfig}
-                        totalCountQueryKeyPrefix={QUERY_KEY_PREFIX}
-                      />
-                    </Box>
                   </Flex>
                 )}
               {analysisMode === 'delta' &&
@@ -2553,21 +2993,28 @@ export function DBSearchPage() {
                             }
                             histogramTimeChartConfig={histogramTimeChartConfig}
                             enableParallelQueries
+                            {...countProgressProps}
+                            enabled={isReady}
+                            onFirstCount={onInitialResultsReady}
                           />
                           <Group gap="sm" align="center">
-                            {shouldShowLiveModeHint &&
-                              denoiseResults != true && (
-                                <ResumeLiveTailButton
-                                  handleResumeLiveTail={handleResumeLiveTail}
-                                />
-                              )}
+                            <LogFontSizeControl />
+                            {isLive && (
+                              <Button
+                                variant="secondary"
+                                size="compact-xs"
+                                onClick={() => setIsLive(false)}
+                              >
+                                Pause live updates
+                              </Button>
+                            )}
                             <SearchNumRows
                               config={{
                                 ...chartConfig,
                                 dateRange: searchedTimeRange,
                               }}
                               sqlConfig={histogramTimeChartConfig ?? undefined}
-                              enabled={isReady}
+                              enabled={isReady && backgroundReady}
                               searchElapsedMs={searchElapsedMs}
                               isSearching={isAnyQueryFetching}
                               isLiveTail={isLive ?? false}
@@ -2575,7 +3022,7 @@ export function DBSearchPage() {
                           </Group>
                         </Group>
                       </Box>
-                      {!hasQueryError && (
+                      {!hasQueryError && developerUI.histogram && (
                         <Box
                           className={searchPageStyles.timeChartContainer}
                           mih="0"
@@ -2588,7 +3035,8 @@ export function DBSearchPage() {
                             showDisplaySwitcher={false}
                             showMVOptimizationIndicator={false}
                             showDateRangeIndicator={false}
-                            queryKeyPrefix={QUERY_KEY_PREFIX}
+                            showCountProgress
+                            {...countProgressProps}
                             onTimeRangeSelect={handleTimeRangeSelect}
                             onFocusSeries={handleFocusSeries}
                             enableParallelQueries
@@ -2735,13 +3183,13 @@ export function DBSearchPage() {
                             keepOpenSelector={
                               SEARCH_RESULTS_PANEL_KEEP_OPEN_SELECTOR
                             }
-                            onSidebarOpen={onSidebarOpen}
-                            onExpandedRowsChange={onExpandedRowsChange}
                             enabled={isReady}
                             isLive={isLive ?? true}
-                            queryKeyPrefix={QUERY_KEY_PREFIX}
+                            canLoadNewer={isRelativeRange && !isLive}
                             onScroll={onTableScroll}
+                            queryKeyPrefix={QUERY_KEY_PREFIX}
                             onError={handleTableError}
+                            onInitialResultsReady={onInitialResultsReady}
                             denoiseResults={denoiseResults}
                             collapseAllRows={collapseAllRows}
                             onSortingChange={onSortingChange}

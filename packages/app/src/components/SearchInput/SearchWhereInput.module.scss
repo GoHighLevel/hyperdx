@@ -6,7 +6,7 @@
   flex-direction: row;
   align-items: stretch;
 
-  /* visible so expanded SQL editor (position:absolute overlay) is not clipped */
+  /* Keep editor suggestions visible outside the search bar. */
   overflow: visible;
 }
 
@@ -50,9 +50,7 @@
     textarea {
       border-radius: 0 var(--mantine-radius-default)
         var(--mantine-radius-default) 0;
-
-      /* Prevent scrollbar when placeholder text wraps in narrow containers (maxRows=1 when unfocused) */
-      overflow: hidden;
+      overflow-y: auto;
     }
   }
 
@@ -93,7 +91,9 @@
 .shortcutHint {
   position: absolute;
   top: 50%;
-  right: 8px;
+
+  /* Clears the comment button at the end of the box. */
+  right: 34px;
   transform: translateY(-50%);
   display: flex;
   align-items: center;
@@ -112,5 +112,22 @@
     align-items: center;
     justify-content: center;
     box-sizing: border-box;
+  }
+}
+
+/* Several rows: keep the controls on the first line of the query. */
+.tall {
+  .languageSwitch {
+    height: auto;
+    padding-top: 2px;
+
+    /* stylelint-disable-next-line selector-pseudo-class-no-unknown */
+    :global(.mantine-ActionIcon-root) {
+      margin-top: 5px;
+    }
+  }
+
+  .shortcutHint {
+    top: 15px;
   }
 }

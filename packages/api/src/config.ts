@@ -1,5 +1,21 @@
 const env = process.env;
 
+// Disabled until an operator configures an internal Google Workspace OAuth client.
+export const GOOGLE_CLIENT_ID = env.GOOGLE_CLIENT_ID ?? '';
+export const GOOGLE_CLIENT_SECRET = env.GOOGLE_CLIENT_SECRET ?? '';
+export const GOOGLE_REDIRECT_URI = env.GOOGLE_REDIRECT_URI ?? '';
+export const GOOGLE_WORKSPACE_TEAM_ID = env.GOOGLE_WORKSPACE_TEAM_ID ?? '';
+export const GOOGLE_WORKSPACE_DOMAIN = (env.GOOGLE_WORKSPACE_DOMAIN ?? '')
+  .trim()
+  .toLowerCase();
+
+// Legacy bootstrap only: imported into MongoDB once per existing team.
+// Runtime role changes are managed in Team settings.
+export const HYPERDX_ADMIN_EMAILS = (env.HYPERDX_ADMIN_EMAILS ?? '')
+  .split(',')
+  .map(email => email.trim().toLowerCase())
+  .filter(Boolean);
+
 // DEFAULTS
 const DEFAULT_APP_TYPE = 'api';
 const DEFAULT_EXPRESS_SESSION = 'hyperdx is cool 👋';
@@ -54,6 +70,15 @@ export const IS_LOCAL_APP_MODE =
 // Only used to bootstrap empty instances
 export const DEFAULT_CONNECTIONS = env.DEFAULT_CONNECTIONS;
 export const DEFAULT_SOURCES = env.DEFAULT_SOURCES;
+
+// Search has a separate budget from short MCP metadata/aggregation tools.
+const searchTimeoutSeconds = Number(env.HYPERDX_SEARCH_TIMEOUT_SECONDS ?? 300);
+export const SEARCH_TIMEOUT_SECONDS =
+  Number.isInteger(searchTimeoutSeconds) &&
+  searchTimeoutSeconds >= 1 &&
+  searchTimeoutSeconds <= 900
+    ? searchTimeoutSeconds
+    : 300;
 
 export const IS_PROMQL_ENABLED = env.ENABLE_PROMQL === 'true';
 

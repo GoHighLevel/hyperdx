@@ -125,6 +125,12 @@ export const mcpSaveSourceSchema = z.object({
     .optional()
     .describe('Default columns to select. Required for log and trace sources.'),
   bodyExpression: z.string().optional().describe('Log body expression.'),
+  textPrefilterMapColumn: z
+    .string()
+    .optional()
+    .describe(
+      'Log sources only. Map column whose values are guaranteed to also appear verbatim in implicitColumnExpression. Enables a token prefilter for exact Map equality when a covering splitByNonAlpha text index is available. Leave unset for OTel attributes, which are not guaranteed to appear in Body.',
+    ),
   severityTextExpression: z.string().optional(),
 
   // ── Trace (required for trace kind) ──

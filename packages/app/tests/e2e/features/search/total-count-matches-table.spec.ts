@@ -110,7 +110,6 @@ test.describe(
       const endMs = refMs + 7_000;
 
       await searchPage.timePicker.open();
-      await searchPage.timePicker.disableRelativeTime();
       await searchPage.timePicker.selectRangeMode();
       await searchPage.timePicker.setCustomTimeRange(
         toPickerFormat(startMs),

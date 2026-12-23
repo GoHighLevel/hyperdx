@@ -1,5 +1,8 @@
 import { isRenderablePinnedFilter } from '@hyperdx/common-utils/dist/filters';
-import { type Filter } from '@hyperdx/common-utils/dist/types';
+import {
+  type Filter,
+  ToolbarSearchTermSchema,
+} from '@hyperdx/common-utils/dist/types';
 import express from 'express';
 import { z } from 'zod';
 
@@ -41,6 +44,7 @@ const savedSearchFilterSchema = z.union([
   z.object({
     type: z.enum(['lucene', 'sql']).optional().default('sql'),
     condition: z.string().max(MAX_FILTER_EXPR_LENGTH),
+    toolbarTerm: ToolbarSearchTermSchema.optional(),
   }),
   z.object({
     type: z.literal('sql_ast'),

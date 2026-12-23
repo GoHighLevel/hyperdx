@@ -4,11 +4,68 @@
   min-height: var(--autocomplete-base-height, 36px);
 }
 
+.inputContainer {
+  position: relative;
+}
+
+.commentHighlightEnabled {
+  textarea {
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+    caret-color: var(--color-text);
+  }
+
+  textarea::placeholder {
+    color: var(--mantine-color-placeholder);
+    -webkit-text-fill-color: var(--mantine-color-placeholder);
+  }
+}
+
+.commentOverlay {
+  position: absolute;
+  z-index: 1;
+  top: 1px;
+  left: 1px;
+  margin: 0;
+  overflow: hidden;
+  pointer-events: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  color: var(--color-text);
+  font-family: inherit;
+  font-size: var(--mantine-font-size-sm);
+  line-height: var(--mantine-line-height-sm);
+}
+
+.size-xs {
+  padding: 5px 10px;
+  font-size: var(--mantine-font-size-xs);
+}
+
+.size-sm {
+  padding: 7px 12px;
+}
+
+.size-lg {
+  padding: 9px 16px;
+  font-size: var(--mantine-font-size-lg);
+}
+
+.commentedLine {
+  color: var(--mantine-color-violet-4);
+}
+
 /* The measured right section: an optional adornment, then the language switch */
 .rightSection {
   display: flex;
   align-items: center;
   height: 100%;
+
+  &.firstLine {
+    align-items: flex-start;
+    padding-top: 3px;
+  }
 }
 
 .textarea {
@@ -27,11 +84,7 @@
   }
 
   &.focused {
-    position: absolute;
-    top: 0;
-    left: 0;
-    right: 0;
-    z-index: 100;
+    position: relative;
     box-shadow: var(--mb-shadow, var(--mantine-shadow-xs));
     border-bottom: 2px solid var(--color-bg-brand) !important;
   }
@@ -89,15 +142,55 @@
 }
 
 .suggestionItem {
-  padding: 0.5rem 0.75rem;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.25rem 0.75rem;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+
+  strong {
+    font-weight: 700;
+  }
 
   &.selected {
     background-color: var(--color-bg-muted);
   }
 }
 
-.suggestionLabel {
-  margin-right: 0.25rem;
+.suggestionsList {
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.keyboardHint {
+  padding: 0.5rem 0.75rem 0;
+  color: var(--color-text-muted);
+  font-size: 0.75rem;
+}
+
+.suggestionIcon {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--color-text-brand);
+}
+
+.suggestionType {
+  color: var(--color-text-muted);
+}
+
+.compact {
+  border-top: none;
+  padding-top: 0.25rem;
+
+  .suggestionsHeaderRow {
+    margin: 0.25rem 0;
+    font-size: 0.75rem;
+  }
+
+  .suggestionsList {
+    max-height: 340px;
+  }
 }
 
 // What a suggestion means and, for a variable, what it expands to right now.

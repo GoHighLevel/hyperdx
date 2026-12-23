@@ -85,6 +85,11 @@ const whatsNewVersion = JSON.parse(
 // Support legacy consumers of next-runtime-env that expect this value under window.__ENV
 process.env.NEXT_PUBLIC_APP_VERSION = version;
 
+if (process.env.HDX_AUTO_HISTOGRAM_MAX_HOURS != null) {
+  process.env.NEXT_PUBLIC_HDX_AUTO_HISTOGRAM_MAX_HOURS =
+    process.env.HDX_AUTO_HISTOGRAM_MAX_HOURS;
+}
+
 configureRuntimeEnv();
 
 const basePath = process.env.NEXT_PUBLIC_HYPERDX_BASE_PATH;

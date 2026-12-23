@@ -48,6 +48,14 @@ jest.mock('@/api', () => ({
   },
 }));
 
+jest.mock('@/hooks/useQueryScopedFields', () => ({
+  useQueryScopedFields: () =>
+    jest.mocked(useMetadataModule.useAllFields).mock.results.at(-1)?.value ?? {
+      data: undefined,
+      isLoading: false,
+    },
+}));
+
 jest.mock('@/source', () => ({
   __esModule: true,
   useSource: jest.fn(),
@@ -155,6 +163,8 @@ function setupDefaultMocks({ withMVs }: { withMVs: boolean }) {
     data: [
       { name: 'Timestamp', type: 'DateTime' },
       { name: 'ServiceName', type: 'String' },
+      { name: 'log', type: 'String' },
+      { name: 'NewKey', type: 'String' },
     ],
     isLoading: false,
   } as any);
@@ -178,6 +188,7 @@ function setupDefaultMocks({ withMVs }: { withMVs: boolean }) {
   usePinnedFilters.mockReturnValue({
     isFieldPinned: jest.fn().mockReturnValue(false),
     isSharedFieldPinned: jest.fn().mockReturnValue(false),
+    getPinnedFields: jest.fn().mockReturnValue([]),
   } as any);
 
   useMetadataWithSettings.mockReturnValue({
@@ -196,6 +207,328 @@ function setupDefaultMocks({ withMVs }: { withMVs: boolean }) {
 describe('useFetchFacets', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  it('queries a personally added field even when metadata discovery misses it', () => {
+    setupDefaultMocks({ withMVs: false });
+    const field = "JSONExtractString(log, 'status_code')";
+    usePinnedFilters.mockReturnValue({
+      ...usePinnedFilters('source1'),
+      getPinnedFields: () => [field],
+    });
+    const { wrapper } = makeWrapper();
+    renderHook(
+      () =>
+        useFetchFacets({
+          chartConfig: { ...CHART_CONFIG, where: "container_name = 'api'" },
+          sourceId: 'source1',
+          dateRange: DATE_RANGE,
+          mode: 'exact',
+        }),
+      { wrapper },
+    );
+    const options = useGetKeyValues.mock.calls.at(-1)?.[0];
+    expect(options?.keys).toContain(field);
+    expect(options?.chartConfig?.where).toBe("container_name = 'api'");
+  });
+
+  it('does not query values for unknown bare fields or JSON and Map containers', () => {
+    setupDefaultMocks({ withMVs: false });
+    useColumns.mockReturnValue({
+      data: [
+        { name: 'Timestamp', type: 'DateTime' },
+        { name: 'ServiceName', type: 'String' },
+        { name: 'json_payload', type: 'JSON' },
+        { name: 'labels', type: 'Map(String, String)' },
+      ],
+      isLoading: false,
+    } as ReturnType<typeof useMetadataModule.useColumns>);
+    usePinnedFilters.mockReturnValue({
+      ...usePinnedFilters('source1'),
+      getPinnedFields: () => [
+        'missing_field',
+        'json_payload',
+        'labels',
+        "JSONExtractString(json_payload, 'status')",
+        "labels['team']",
+      ],
+    });
+    const { wrapper } = makeWrapper();
+
+    renderHook(
+      () =>
+        useFetchFacets({
+          chartConfig: CHART_CONFIG,
+          sourceId: 'source1',
+          dateRange: DATE_RANGE,
+          mode: 'exact',
+        }),
+      { wrapper },
+    );
+
+    expect(useGetKeyValues.mock.calls.at(-1)?.[0]?.keys).toEqual([
+      "JSONExtractString(json_payload, 'status')",
+      "labels['team']",
+    ]);
+  });
+
+  it('does not load values for an unknown field on demand', async () => {
+    setupDefaultMocks({ withMVs: false });
+    const getKeyValuesWithMVs = jest.fn();
+    mockMetadata({ getKeyValuesWithMVs });
+    const { wrapper } = makeWrapper();
+    const { result } = renderHook(
+      () =>
+        useFetchFacets({
+          chartConfig: CHART_CONFIG,
+          sourceId: 'source1',
+          dateRange: DATE_RANGE,
+          mode: 'exact',
+        }),
+      { wrapper },
+    );
+
+    let loaded: Awaited<ReturnType<typeof result.current.loadMoreFacetsForKey>>;
+    await act(async () => {
+      loaded = await result.current.loadMoreFacetsForKey('missing_field');
+    });
+    expect(loaded!).toBeUndefined();
+    expect(getKeyValuesWithMVs).not.toHaveBeenCalled();
+  });
+
+  it('keeps numeric JSON values consistent with selected filter values', () => {
+    setupDefaultMocks({ withMVs: false });
+    useGetKeyValues.mockReturnValue({
+      data: [{ key: "JSONExtractFloat(log, 'status_code')", value: [404] }],
+    } as unknown as ReturnType<typeof useGetKeyValues>);
+    const { wrapper } = makeWrapper();
+    const { result } = renderHook(
+      () =>
+        useFetchFacets({
+          chartConfig: CHART_CONFIG,
+          sourceId: 'source1',
+          dateRange: DATE_RANGE,
+          mode: 'exact',
+        }),
+      { wrapper },
+    );
+    expect(result.current.data.keyValues?.[0].value).toEqual(['404']);
+  });
+
+  it('lists all fields while fetching values only for default and expanded fields', () => {
+    setupDefaultMocks({ withMVs: false });
+    useColumns.mockReturnValue({
+      data: [
+        'Timestamp',
+        'log_level',
+        'namespace_name',
+        'host',
+        'label_team',
+      ].map(name => ({
+        name,
+        type: name === 'Timestamp' ? 'DateTime' : 'String',
+      })),
+      isLoading: false,
+    } as ReturnType<typeof useMetadataModule.useColumns>);
+    useAllFields.mockReturnValue({
+      data: ['log_level', 'namespace_name', 'host', 'label_team'].map(name => ({
+        path: [name],
+        type: 'LowCardinality(String)',
+        jsType: 'string',
+      })),
+    } as ReturnType<typeof useMetadataModule.useAllFields>);
+    const { wrapper } = makeWrapper();
+    const { result, rerender } = renderHook(
+      ({ expandedFacetKeys }) =>
+        useFetchFacets({
+          chartConfig: CHART_CONFIG,
+          sourceId: 'source1',
+          dateRange: DATE_RANGE,
+          mode: 'all',
+          expandedFacetKeys,
+        }),
+      { wrapper, initialProps: { expandedFacetKeys: [] as string[] } },
+    );
+    expect(useGetKeyValues.mock.calls.at(-1)?.[0]?.keys).toEqual([
+      'log_level',
+      'namespace_name',
+    ]);
+    expect(result.current.data.facetKeys).toEqual([
+      'log_level',
+      'namespace_name',
+      'host',
+      'label_team',
+    ]);
+
+    rerender({ expandedFacetKeys: ['host'] });
+    expect(useGetKeyValues.mock.calls.at(-1)?.[0]?.keys).toEqual([
+      'host',
+      'log_level',
+      'namespace_name',
+    ]);
+  });
+
+  it('prioritizes the most recently expanded field before eager fields', () => {
+    setupDefaultMocks({ withMVs: false });
+    useColumns.mockReturnValue({
+      data: [
+        'Timestamp',
+        'log_level',
+        'namespace_name',
+        'host',
+        'label_team',
+      ].map(name => ({
+        name,
+        type: name === 'Timestamp' ? 'DateTime' : 'String',
+      })),
+      isLoading: false,
+    } as ReturnType<typeof useMetadataModule.useColumns>);
+    useAllFields.mockReturnValue({
+      data: ['log_level', 'namespace_name', 'host', 'label_team'].map(name => ({
+        path: [name],
+        type: 'LowCardinality(String)',
+        jsType: 'string',
+      })),
+    } as ReturnType<typeof useMetadataModule.useAllFields>);
+    const { wrapper } = makeWrapper();
+    renderHook(
+      () =>
+        useFetchFacets({
+          chartConfig: CHART_CONFIG,
+          sourceId: 'source1',
+          dateRange: DATE_RANGE,
+          mode: 'exact',
+          expandedFacetKeys: ['label_team', 'host'],
+        }),
+      { wrapper },
+    );
+
+    expect(useGetKeyValues.mock.calls.at(-1)?.[0]?.keys).toEqual([
+      'label_team',
+      'log_level',
+      'namespace_name',
+      'host',
+    ]);
+  });
+
+  it('retains values loaded before a newly expanded field hits the key cap', async () => {
+    setupDefaultMocks({ withMVs: false });
+    useAllFields.mockReturnValue({
+      data: ['log_level', 'host'].map(name => ({
+        path: [name],
+        type: 'LowCardinality(String)',
+        jsType: 'string',
+      })),
+    } as ReturnType<typeof useMetadataModule.useAllFields>);
+    useGetKeyValues.mockReturnValue({
+      data: [{ key: 'log_level', value: ['info'] }],
+      isPlaceholderData: false,
+      isLoading: false,
+      isFetching: false,
+    } as unknown as ReturnType<typeof useGetKeyValues>);
+    const { wrapper } = makeWrapper();
+    const { result, rerender } = renderHook(
+      ({ expandedFacetKeys }) =>
+        useFetchFacets({
+          chartConfig: CHART_CONFIG,
+          sourceId: 'source1',
+          dateRange: DATE_RANGE,
+          mode: 'exact',
+          expandedFacetKeys,
+        }),
+      { wrapper, initialProps: { expandedFacetKeys: [] as string[] } },
+    );
+
+    await waitFor(() =>
+      expect(result.current.data.keyValues).toEqual([
+        { key: 'log_level', value: ['info'] },
+      ]),
+    );
+
+    useGetKeyValues.mockReturnValue({
+      data: [{ key: 'host', value: ['api-1'] }],
+      isPlaceholderData: false,
+      isLoading: false,
+      isFetching: false,
+    } as unknown as ReturnType<typeof useGetKeyValues>);
+    rerender({ expandedFacetKeys: ['host'] });
+
+    await waitFor(() =>
+      expect(result.current.data.keyValues).toEqual([
+        { key: 'log_level', value: ['info'] },
+        { key: 'host', value: ['api-1'] },
+      ]),
+    );
+  });
+
+  it('uses the displayed Level alias for developer severity filtering', () => {
+    setupDefaultMocks({ withMVs: false });
+    useAllFields.mockReturnValue({
+      data: [{ path: ['log_level'], type: 'String', jsType: 'string' }],
+    } as ReturnType<typeof useMetadataModule.useAllFields>);
+    const { wrapper } = makeWrapper();
+    renderHook(
+      () =>
+        useFetchFacets({
+          chartConfig: {
+            ...CHART_CONFIG,
+            with: [
+              {
+                name: 'Level',
+                sql: { sql: 'lowerUTF8(log_level)', params: {} },
+              },
+            ],
+          },
+          sourceId: 'source1',
+          dateRange: DATE_RANGE,
+          mode: 'exact',
+        }),
+      { wrapper },
+    );
+    expect(useGetKeyValues.mock.calls.at(-1)?.[0]?.keys).toEqual(['Level']);
+  });
+
+  it('waits for a remembered Level alias to resolve before fetching it', () => {
+    setupDefaultMocks({ withMVs: false });
+    usePinnedFilters.mockReturnValue({
+      ...usePinnedFilters('source1'),
+      getPinnedFields: () => ['Level'],
+    });
+    const { wrapper } = makeWrapper();
+    renderHook(
+      () =>
+        useFetchFacets({
+          chartConfig: CHART_CONFIG,
+          sourceId: 'source1',
+          dateRange: DATE_RANGE,
+          mode: 'exact',
+        }),
+      { wrapper },
+    );
+    expect(useGetKeyValues.mock.calls.at(-1)?.[0]?.keys).not.toContain('Level');
+  });
+
+  it('keeps personal fields available without opening Add filter', () => {
+    setupDefaultMocks({ withMVs: false });
+    usePinnedFilters.mockReturnValue({
+      ...usePinnedFilters('source1'),
+      isFieldPinned: (field: string) => field === 'ServiceName',
+      isSharedFieldPinned: () => false,
+    });
+    const { wrapper } = makeWrapper();
+    renderHook(
+      () =>
+        useFetchFacets({
+          chartConfig: CHART_CONFIG,
+          sourceId: 'source1',
+          dateRange: DATE_RANGE,
+          mode: 'all',
+        }),
+      { wrapper },
+    );
+    expect(useGetKeyValues.mock.calls.at(-1)?.[0]?.keys).toEqual([
+      'ServiceName',
+    ]);
   });
 
   describe('pipeline selection', () => {
@@ -322,6 +655,38 @@ describe('useFetchFacets', () => {
 
       const call = useAllFields.mock.calls.at(-1);
       expect(call?.[1]?.enabled).toBe(true);
+    });
+
+    it('passes the selected source query settings into broad field discovery', () => {
+      setupDefaultMocks({ withMVs: false });
+      const querySettings = [
+        { setting: 'max_memory_usage', value: '8589934592' },
+      ];
+      mockSourceQuery({
+        id: 'source1',
+        name: 'logs',
+        connection: 'conn1',
+        from: CHART_CONFIG.from,
+        timestampValueExpression: 'Timestamp',
+        defaultTableSelectExpression: '*',
+        kind: SourceKind.Log,
+        querySettings,
+      });
+      const { wrapper } = makeWrapper();
+      renderHook(
+        () =>
+          useFetchFacets({
+            chartConfig: CHART_CONFIG,
+            sourceId: 'source1',
+            dateRange: DATE_RANGE,
+            mode: 'all',
+            disableValues: true,
+          }),
+        { wrapper },
+      );
+      expect(useAllFields.mock.calls.at(-1)?.[1]).toEqual(
+        expect.objectContaining({ querySettings }),
+      );
     });
 
     it('still surfaces field metadata via data.keys even while deferring values', () => {

@@ -9,6 +9,11 @@ import userEvent from '@testing-library/user-event';
 import SearchWhereInput from '@/components/SearchInput/SearchWhereInput';
 import { SqlVariablesProvider } from '@/components/SQLEditor/variableCompletions';
 
+// URL-driven preview permissions are verified separately from this form control.
+jest.mock('@/useDeveloperPreview', () => ({
+  useDeveloperPreview: () => ({ isViewingAsDeveloper: false }),
+}));
+
 function renderWithMantine(ui: React.ReactElement) {
   return render(
     <MantineProvider>
@@ -101,9 +106,37 @@ describe('SearchWhereInput', () => {
         expect(input).toHaveValue('level:error');
       });
     });
+
+    it('offers comment toggling for Lucene queries', () => {
+      renderWithMantine(<TestWrapper defaultLanguage="lucene" />);
+
+      expect(
+        screen.getByRole('button', {
+          name: 'Comment or uncomment query lines',
+        }),
+      ).toBeInTheDocument();
+    });
   });
 
   describe('SQL Mode', () => {
+    it('keeps multiline SQL expanded after blur', async () => {
+      const { container } = renderWithMantine(
+        <TestWrapper
+          defaultLanguage="sql"
+          defaultWhere={"level = 'error'\nAND service = 'api'"}
+        />,
+      );
+      expect(
+        container.querySelector('.cm-editor-multiline'),
+      ).toBeInTheDocument();
+      await userEvent.click(screen.getByText('WHERE'));
+      expect(
+        container.querySelector('.cm-editor-multiline'),
+      ).toBeInTheDocument();
+      expect(container.querySelector('.cm-content')).toHaveTextContent(
+        "service = 'api'",
+      );
+    });
     it('renders SQL input with WHERE label when whereLanguage is sql', () => {
       renderWithMantine(<TestWrapper defaultLanguage="sql" />);
 
@@ -119,6 +152,16 @@ describe('SearchWhereInput', () => {
       screen.queryByText(/SQL WHERE clause/i);
       // If placeholder is not directly visible, the component should still render
       expect(screen.getByText('WHERE')).toBeInTheDocument();
+    });
+
+    it('offers comment toggling for multiline SQL queries', () => {
+      renderWithMantine(<TestWrapper defaultLanguage="sql" />);
+
+      expect(
+        screen.getByRole('button', {
+          name: 'Comment or uncomment query lines',
+        }),
+      ).toBeInTheDocument();
     });
   });
 
@@ -236,7 +279,9 @@ describe('SearchWhereInput', () => {
 
       await user.type(input, 'ServiceName:$s');
 
-      expect(await screen.findByText('$svc')).toBeInTheDocument();
+      expect(
+        await screen.findByRole('option', { name: /^\$svc/, hidden: true }),
+      ).toBeInTheDocument();
       expect(
         screen.getByText(/The selected values of svc\. Expands to: \("api"\)/),
       ).toBeInTheDocument();
@@ -247,7 +292,9 @@ describe('SearchWhereInput', () => {
       const input = renderWithVariables();
 
       await user.type(input, 'ServiceName:$s');
-      await user.click(await screen.findByText('$svc'));
+      await user.click(
+        await screen.findByRole('option', { name: /^\$svc/, hidden: true }),
+      );
 
       await waitFor(() => expect(input).toHaveValue('ServiceName:$svc'));
     });
@@ -260,9 +307,13 @@ describe('SearchWhereInput', () => {
       await user.type(input, '$__');
 
       await waitFor(() =>
-        expect(screen.queryByText('$__filter')).not.toBeInTheDocument(),
+        expect(
+          screen.queryByRole('option', { name: /^\$__filter/, hidden: true }),
+        ).not.toBeInTheDocument(),
       );
-      expect(screen.queryByText('$svc')).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('option', { name: /^\$svc/, hidden: true }),
+      ).not.toBeInTheDocument();
     });
 
     it('explains the query with the selected values, not the reference', async () => {
@@ -308,7 +359,9 @@ describe('SearchWhereInput', () => {
           screen.queryByText('Dashboard variables'),
         ).not.toBeInTheDocument(),
       );
-      expect(screen.queryByText('$svc')).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('option', { name: /^\$svc/, hidden: true }),
+      ).not.toBeInTheDocument();
     });
   });
 

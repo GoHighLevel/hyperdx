@@ -4,6 +4,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import express from 'express';
 
 import { validateUserAccessKey } from '@/middleware/auth';
+import { getUserRole } from '@/middleware/permissions';
 import logger from '@/utils/logger';
 import rateLimiter, { rateLimiterKeyGenerator } from '@/utils/rateLimiter';
 
@@ -57,10 +58,17 @@ app.post('/', mcpRateLimiter, validateUserAccessKey, async (req, res) => {
     return;
   }
 
+  const disconnectController = new AbortController();
+  const onClose = () => {
+    if (!res.writableFinished) disconnectController.abort();
+  };
+  res.once('close', onClose);
   const context: McpContext = {
+    role: await getUserRole(req.user),
     teamId: teamId.toString(),
     userId,
     mcpClient: userAgentClientInfo(req.get('User-Agent')),
+    abortSignal: disconnectController.signal,
   };
 
   setTraceAttributes({
@@ -76,6 +84,7 @@ app.post('/', mcpRateLimiter, validateUserAccessKey, async (req, res) => {
     await server.connect(transport);
     await transport.handleRequest(req, res, req.body);
   } finally {
+    res.off('close', onClose);
     await server.close();
     await transport.close();
   }

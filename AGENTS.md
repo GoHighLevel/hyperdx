@@ -145,6 +145,22 @@ comments, commit messages, PR descriptions, and docs.
 
 ## Running Tests
 
+### AI agents: avoid unnecessary tests
+
+- Do not automatically create a test file for each new source file or add tests
+  merely to increase counts or mirror implementation details.
+- For small UI, presentation and reversible changes, prefer running the app and
+  exercising the affected flow, including relevant failure states. Reuse existing
+  checks. Record the environment, actions, observed result and anything unverified.
+- Add an automated test only for a concrete uncovered failure or material risk
+  that existing checks and direct app verification cannot reasonably cover, such
+  as a race, permission boundary or data-integrity invariant. State that reason
+  before adding it; prefer extending an existing relevant suite over a new file.
+- Do not build mock-heavy component suites for behavior that can be checked
+  directly in the running UI. Test counts are not evidence that the app works.
+- Keep existing tests and CI gates unless their removal is explicitly requested.
+  Do not skip failing checks or describe a component fixture as full-app testing.
+
 Each package has different test commands available:
 
 **packages/app** (unit tests only):

@@ -236,6 +236,11 @@ export class SearchPage {
     await this.performSearch(query);
   }
 
+  /** Starts or stops streaming new logs. */
+  get liveUpdatesButton() {
+    return this.page.getByTestId('live-updates-button');
+  }
+
   /**
    * Submit search without query (empty search)
    */
