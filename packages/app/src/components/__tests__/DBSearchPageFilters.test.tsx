@@ -1,4 +1,5 @@
 import { MantineProvider } from '@mantine/core';
+import { Notifications } from '@mantine/notifications';
 import { UseQueryResult } from '@tanstack/react-query';
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -486,6 +487,51 @@ describe('FilterGroup', () => {
     renderWithMantine(<FilterGroup {...defaultProps} onExpand={onExpand} />);
 
     expect(onExpand).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays collapsed when live results refresh or remount the field', async () => {
+    const onExpandedChange = jest.fn();
+    const { rerender, unmount } = renderWithMantine(
+      <FilterGroup {...defaultProps} onExpandedChange={onExpandedChange} />,
+    );
+    const control = () => screen.getByTestId('filter-group-control');
+    await userEvent.click(control());
+
+    rerender(
+      <MantineProvider>
+        <Notifications />
+        <FilterGroup {...defaultProps} onExpand={jest.fn()} />
+      </MantineProvider>,
+    );
+    expect(control()).toHaveAttribute('aria-expanded', 'false');
+    expect(onExpandedChange).toHaveBeenLastCalledWith(false);
+
+    unmount();
+    renderWithMantine(
+      <FilterGroup {...defaultProps} rememberedExpanded={false} />,
+    );
+    expect(control()).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('opens an untouched field when a filter is applied and leaves it open', () => {
+    const { rerender } = renderWithMantine(
+      <FilterGroup {...defaultProps} isDefaultExpanded={false} />,
+    );
+    for (const isDefaultExpanded of [true, false]) {
+      rerender(
+        <MantineProvider>
+          <Notifications />
+          <FilterGroup
+            {...defaultProps}
+            isDefaultExpanded={isDefaultExpanded}
+          />
+        </MantineProvider>,
+      );
+      expect(screen.getByTestId('filter-group-control')).toHaveAttribute(
+        'aria-expanded',
+        'true',
+      );
+    }
   });
 
   it('requests facet values when distribution expands a collapsed field', async () => {

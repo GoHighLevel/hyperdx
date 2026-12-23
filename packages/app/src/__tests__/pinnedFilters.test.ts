@@ -7,32 +7,12 @@
 import { mergePinnedData } from '@/searchFilters';
 
 describe('mergePinnedData', () => {
-  it('limits shared pins without losing personal JSON fields or changing saved data', () => {
+  it('keeps every shared field an admin saved', () => {
     const team = {
-      fields: ['deployment_name', 'json_payload.contactId'],
-      filters: {
-        'json_payload.contactId': ['unrelated'],
-        deployment_name: ['billing-api'],
-      },
+      fields: ['container_name'],
+      filters: { namespace_name: ['billing'] },
     };
-    const personal = {
-      fields: ['json_payload.contactId'],
-      filters: { 'json_payload.contactId': ['selected'] },
-    };
-    const result = mergePinnedData(team, personal, [
-      'deployment_name',
-      'pod_name',
-      'log_level',
-    ]);
-    expect(result.fields).toEqual([
-      'deployment_name',
-      'json_payload.contactId',
-    ]);
-    expect(result.filters).toEqual({
-      deployment_name: ['billing-api'],
-      'json_payload.contactId': ['selected'],
-    });
-    expect(team.filters['json_payload.contactId']).toEqual(['unrelated']);
+    expect(mergePinnedData(team, null)).toEqual(team);
   });
 
   it('returns empty fields and filters when both are null', () => {

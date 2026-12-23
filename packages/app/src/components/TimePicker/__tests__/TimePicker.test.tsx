@@ -5,7 +5,9 @@ import { fireEvent, screen } from '@testing-library/react';
 
 import { TimePicker } from '@/components/TimePicker';
 import {
+  getLiveTimeLabel,
   getRelativeTimeOptionLabel,
+  isLiveTimeLabel,
   parseTimeRangeInput,
 } from '@/components/TimePicker/utils';
 import { dashboardHasMonitoring } from '@/utils/dashboardTimeRange';
@@ -13,6 +15,23 @@ import { dashboardHasMonitoring } from '@/utils/dashboardTimeRange';
 jest.mock('@/useUserPreferences', () => ({
   useUserPreferences: () => ({ userPreferences: { timeFormat: '24h' } }),
 }));
+
+describe('live time labels', () => {
+  const minute = 60_000;
+  it('names every live window, including ones without a preset', () => {
+    expect(getLiveTimeLabel(15 * minute)).toBe('Live Tail');
+    expect(getLiveTimeLabel(60 * minute)).toBe('Last 1 hour');
+    expect(getLiveTimeLabel(120 * minute)).toBe('Last 2 hours');
+  });
+
+  it('does not accept fixed dates or a different window', () => {
+    expect(isLiveTimeLabel('Last 15 minutes', 15 * minute)).toBe(true);
+    expect(isLiveTimeLabel('Last 1 hour', 15 * minute)).toBe(false);
+    expect(
+      isLiveTimeLabel('Dec 23 19:57:51 - Dec 23 20:12:51', 15 * minute),
+    ).toBe(false);
+  });
+});
 
 describe('monitoring time ranges', () => {
   it('keeps the 90-day preset out of the default log/trace picker', async () => {

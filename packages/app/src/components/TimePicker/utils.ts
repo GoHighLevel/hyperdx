@@ -127,6 +127,24 @@ export function getRelativeTimeOptionLabel(value: number) {
   return option ? option[0] : undefined;
 }
 
+/** The live window as text, including windows that have no preset. */
+export function getLiveTimeLabel(value: number): string {
+  return (
+    getRelativeTimeOptionLabel(value) ?? `Last ${ms(value, { long: true })}`
+  );
+}
+
+/** Whether text in the time box describes a live window, not fixed dates. */
+export function isLiveTimeLabel(text: string, interval: number): boolean {
+  return (
+    text === getLiveTimeLabel(interval) ||
+    RELATIVE_TIME_OPTIONS.some(
+      option =>
+        option !== 'divider' && option[0] === text && option[1] === interval,
+    )
+  );
+}
+
 export const DURATION_OPTIONS = [
   '30s',
   '1m',

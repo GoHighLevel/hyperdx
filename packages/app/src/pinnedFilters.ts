@@ -1,4 +1,5 @@
 import type { PinnedFiltersValue } from '@hyperdx/common-utils/dist/types';
+import { notifications } from '@mantine/notifications';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { hdxServer } from './api';
@@ -56,6 +57,8 @@ export function useUpdatePinnedFilters() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    // One save at a time, so an older list cannot overwrite a newer one.
+    scope: { id: 'pinned-filters' },
     mutationFn: (data: UpdatePinnedFiltersInput) => {
       if (view?.sourceId === data.source) {
         view.setSharedPins({ fields: data.fields, filters: data.filters });
@@ -80,9 +83,16 @@ export function useUpdatePinnedFilters() {
         json: data,
       }).json();
     },
-    onSuccess: (_data, variables) => {
+    // Awaited, so callers keep their pending list until the saved one arrives.
+    onSuccess: (_data, variables) =>
       queryClient.invalidateQueries({
         queryKey: pinnedFiltersQueryKey(variables.source),
+      }),
+    onError: () => {
+      notifications.show({
+        color: 'red',
+        title: 'Shared filters not saved',
+        message: 'Your change was not saved. Try again.',
       });
     },
   });
