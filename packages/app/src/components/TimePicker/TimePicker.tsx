@@ -23,7 +23,13 @@ import {
 } from '@mantine/core';
 import { DateInput, DateInputProps } from '@mantine/dates';
 import { useDisclosure } from '@mantine/hooks';
-import { IconBolt, IconCalendarFilled, IconSearch } from '@tabler/icons-react';
+import {
+  IconBolt,
+  IconCalendarFilled,
+  IconCaretDownFilled,
+  IconClock,
+  IconSearch,
+} from '@tabler/icons-react';
 
 import { useUserPreferences } from '@/useUserPreferences';
 
@@ -108,6 +114,8 @@ const TimePickerComponent = ({
   showLive = false,
   isLiveMode = false,
   defaultRelativeTimeMode = false,
+  trackedRange,
+  badge,
   monitoring = false,
   width = 350,
   size = 'sm',
@@ -120,6 +128,17 @@ const TimePickerComponent = ({
   showLive?: boolean;
   isLiveMode?: boolean;
   defaultRelativeTimeMode?: boolean;
+  /**
+   * Set by pages that track the range themselves. Presets are then always
+   * relative and dates always fixed, so there is no mode switch to flip first.
+   */
+  trackedRange?: {
+    isRelative: boolean;
+    dateRange: [Date, Date];
+    onSelect: (start: Date, end: Date) => void;
+  };
+  /** Shown at the end of the box, for example the time zone. */
+  badge?: React.ReactNode;
   /** Offer longer presets only when the selected view queries metrics. */
   monitoring?: boolean;
   width?: number | string;
@@ -162,9 +181,11 @@ const TimePickerComponent = ({
   const [mode, setMode] = useAtom(modeAtom);
   const form = useTimePickerForm({ mode });
 
-  const dateRange = React.useMemo(() => {
-    return parseTimeRangeInput(value);
-  }, [value]);
+  const trackedDates = trackedRange?.dateRange;
+  const dateRange = React.useMemo(
+    () => trackedDates ?? parseTimeRangeInput(value),
+    [trackedDates, value],
+  );
 
   React.useEffect(() => {
     // Only update form values from external dateRange when popover is closed
@@ -196,6 +217,7 @@ const TimePickerComponent = ({
     [close, onChange, onRelativeSearch],
   );
 
+  const onSelectDates = trackedRange?.onSelect;
   const handleSearch = React.useCallback(
     (value: string | [Date | null, Date | null]) => {
       if (typeof value === 'string') {
@@ -209,6 +231,11 @@ const TimePickerComponent = ({
       if (!from || !to) {
         return;
       }
+      if (onSelectDates) {
+        onSelectDates(from, to);
+        close();
+        return;
+      }
       const formatStr =
         timeFormat === '24h' ? 'MMM d HH:mm:ss' : 'MMM d h:mm:ss a';
       const rangeStr = [from, to]
@@ -218,7 +245,7 @@ const TimePickerComponent = ({
       onSearch(rangeStr);
       close();
     },
-    [close, onChange, onSearch, timeFormat],
+    [close, onChange, onSearch, onSelectDates, timeFormat],
   );
 
   const handleApply = React.useCallback(() => {
@@ -253,7 +280,11 @@ const TimePickerComponent = ({
     [form.values, handleSearch],
   );
 
-  const [isRelative, setIsRelative] = useState(defaultRelativeTimeMode);
+  const [isSwitchedRelative, setIsRelative] = useState(defaultRelativeTimeMode);
+  const hasModeSwitch =
+    typeof onRelativeSearch === 'function' && trackedRange == null;
+  const isRelative = hasModeSwitch ? isSwitchedRelative : trackedRange != null;
+  const isHighlighted = isLiveMode || trackedRange?.isRelative === true;
   // Promote the toggle into relative mode when the URL-derived
   // `defaultRelativeTimeMode` prop becomes true (e.g. after a reload while a
   // non-default live interval is active). Previously `isRelative` was only
@@ -297,22 +328,35 @@ const TimePickerComponent = ({
           leftSection={
             isLiveMode ? (
               <IconBolt size={16} className="text-brand" />
+            ) : trackedRange ? (
+              <IconClock
+                size={16}
+                className={trackedRange.isRelative ? 'text-brand' : undefined}
+              />
             ) : (
               <IconCalendarFilled size={16} />
             )
           }
           styles={{
             input: {
-              color: isLiveMode
+              color: isHighlighted
                 ? 'var(--color-text-brand)'
                 : 'var(--color-text)',
             },
           }}
+          rightSectionWidth={badge ? 'auto' : undefined}
           rightSection={
-            opened && (
-              <Text size="xxs" bg="var(--color-bg-neutral)" px={4} c="white">
-                d
-              </Text>
+            badge ? (
+              <Group gap={6} pr={8} wrap="nowrap" onClick={toggle}>
+                <IconCaretDownFilled size={12} />
+                {badge}
+              </Group>
+            ) : (
+              opened && (
+                <Text size="xxs" bg="var(--color-bg-neutral)" px={4} c="white">
+                  d
+                </Text>
+              )
             )
           }
           value={value}
@@ -340,7 +384,12 @@ const TimePickerComponent = ({
       >
         <Group justify="space-between" gap={4} px="xs" py={4}>
           <Group gap={4}>
-            {typeof onRelativeSearch === 'function' && (
+            {trackedRange && (
+              <Text size="xs" fw={500}>
+                Time range
+              </Text>
+            )}
+            {hasModeSwitch && (
               <Tooltip
                 label="Set how far back Live Tail begins streaming logs."
                 refProp="rootRef"
@@ -362,24 +411,28 @@ const TimePickerComponent = ({
             )}
           </Group>
           <Group gap={4}>
-            <Button
-              data-testid="time-picker-1h-back"
-              size="compact-xs"
-              variant="secondary"
-              onClick={handleMove.bind(null, { hours: -1 })}
-              disabled={isLiveMode || isRelative}
-            >
-              1h back
-            </Button>
-            <Button
-              data-testid="time-picker-1h-forward"
-              size="compact-xs"
-              variant="secondary"
-              onClick={handleMove.bind(null, { hours: 1 })}
-              disabled={isLiveMode || isRelative}
-            >
-              1h forward
-            </Button>
+            {!trackedRange && (
+              <>
+                <Button
+                  data-testid="time-picker-1h-back"
+                  size="compact-xs"
+                  variant="secondary"
+                  onClick={handleMove.bind(null, { hours: -1 })}
+                  disabled={isLiveMode || isRelative}
+                >
+                  1h back
+                </Button>
+                <Button
+                  data-testid="time-picker-1h-forward"
+                  size="compact-xs"
+                  variant="secondary"
+                  onClick={handleMove.bind(null, { hours: 1 })}
+                  disabled={isLiveMode || isRelative}
+                >
+                  1h forward
+                </Button>
+              </>
+            )}
             <CloseButton data-testid="time-picker-close" onClick={close} />
           </Group>
         </Group>
@@ -464,7 +517,6 @@ const TimePickerComponent = ({
                 mb="xs"
                 data={[TimePickerMode.Range, TimePickerMode.Around]}
                 value={mode}
-                disabled={isRelative}
                 onChange={newMode => {
                   const value = newMode as TimePickerMode;
                   setMode(value);
@@ -506,7 +558,6 @@ const TimePickerComponent = ({
                 <>
                   <H>Start time</H>
                   <DateInputCmp
-                    disabled={isRelative}
                     popoverProps={dateComponentPopoverProps}
                     maxDate={today}
                     mb="xs"
@@ -517,7 +568,6 @@ const TimePickerComponent = ({
                     popoverProps={dateComponentPopoverProps}
                     maxDate={today}
                     minDate={form.values.startDate ?? undefined}
-                    disabled={isRelative}
                     {...form.getInputProps('endDate')}
                   />
                 </>
@@ -525,7 +575,6 @@ const TimePickerComponent = ({
                 <>
                   <H>Time</H>
                   <DateInputCmp
-                    disabled={isRelative}
                     popoverProps={dateComponentPopoverProps}
                     maxDate={today}
                     mb="xs"
@@ -538,7 +587,6 @@ const TimePickerComponent = ({
                     comboboxProps={dateComponentPopoverProps}
                     searchable
                     size="xs"
-                    disabled={isRelative}
                     variant="filled"
                     {...form.getInputProps('duration')}
                   />
@@ -560,7 +608,7 @@ const TimePickerComponent = ({
                 data-testid="time-picker-apply"
                 size="compact-sm"
                 variant="primary"
-                disabled={!form.isValid() || isRelative}
+                disabled={!form.isValid()}
                 onClick={handleApply}
               >
                 Apply
@@ -569,7 +617,11 @@ const TimePickerComponent = ({
           </Card>
         </Group>
         {opened && (
-          <TimeRangePreview inputValue={value} isUTC={isUTC ?? false} />
+          <TimeRangePreview
+            inputValue={value}
+            range={trackedDates}
+            isUTC={isUTC ?? false}
+          />
         )}
       </Popover.Dropdown>
     </Popover>

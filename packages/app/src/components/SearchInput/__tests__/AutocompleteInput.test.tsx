@@ -67,7 +67,9 @@ it('replaces a multiline grouped token while preserving the other clauses', asyn
   await userEvent.click(input);
   input.setSelectionRange(input.value.length - 1, input.value.length - 1);
   fireEvent.select(input);
-  await userEvent.click(await screen.findByText('namespace:"payments"'));
+  await userEvent.click(
+    await screen.findByRole('option', { name: 'namespace:"payments"' }),
+  );
   expect(input).toHaveValue('(service:"api") AND\n\t(namespace:"payments")');
 });
 
@@ -77,9 +79,13 @@ it.each(['', 'service:"api" AND\n'])(
     render(<Editor initial={initial} />);
     const input = screen.getByRole<HTMLTextAreaElement>('textbox');
     await userEvent.click(input);
-    await userEvent.click(await screen.findByText('namespace (string)'));
+    await userEvent.click(
+      await screen.findByRole('option', { name: 'namespace (string)' }),
+    );
     expect(input).toHaveValue(initial + 'namespace:');
-    expect(await screen.findByText('namespace:"payments"')).toBeVisible();
+    expect(
+      await screen.findByRole('option', { name: 'namespace:"payments"' }),
+    ).toBeVisible();
   },
 );
 
@@ -89,8 +95,12 @@ it.each(['service:ap', 'service:"ap', 'service:"api g'])(
     render(<Editor initial={initial} />);
     const input = screen.getByRole<HTMLTextAreaElement>('textbox');
     await userEvent.click(input);
-    expect(screen.queryByText('namespace:"payments"')).not.toBeInTheDocument();
-    await userEvent.click(await screen.findByText('service:"api gateway"'));
+    expect(
+      screen.queryByRole('option', { name: 'namespace:"payments"' }),
+    ).not.toBeInTheDocument();
+    await userEvent.click(
+      await screen.findByRole('option', { name: 'service:"api gateway"' }),
+    );
     expect(input).toHaveValue('service:"api gateway"');
   },
 );
@@ -101,7 +111,9 @@ it('matches only the prefix before the caret and preserves subsequent clauses', 
   await userEvent.click(input);
   input.setSelectionRange(10, 10);
   fireEvent.select(input);
-  await userEvent.click(await screen.findByText('service:"api"'));
+  await userEvent.click(
+    await screen.findByRole('option', { name: 'service:"api"' }),
+  );
   expect(input).toHaveValue('service:"api" AND namespace:"payments"');
 });
 
@@ -111,7 +123,9 @@ it('preserves the value when completing a field name in an existing clause', asy
   await userEvent.click(input);
   input.setSelectionRange(4, 4);
   fireEvent.select(input);
-  await userEvent.click(await screen.findByText('service (string)'));
+  await userEvent.click(
+    await screen.findByRole('option', { name: 'service (string)' }),
+  );
   expect(input).toHaveValue('service:"api"');
 });
 
@@ -158,7 +172,9 @@ it('preserves the field when completing a dashboard variable', async () => {
   render(<Editor initial="service:$ser" />);
   const input = screen.getByRole('textbox');
   await userEvent.click(input);
-  await userEvent.click(await screen.findByText('$service'));
+  await userEvent.click(
+    await screen.findByRole('option', { name: /^\$service/ }),
+  );
   expect(input).toHaveValue('service:$service');
 });
 
@@ -168,7 +184,9 @@ it('preserves closing quotes and later clauses when editing a variable', async (
   await userEvent.click(input);
   input.setSelectionRange(13, 13);
   fireEvent.select(input);
-  await userEvent.click(await screen.findByText('$service'));
+  await userEvent.click(
+    await screen.findByRole('option', { name: /^\$service/ }),
+  );
   expect(input).toHaveValue('service:"$service" AND namespace:"payments"');
 });
 
@@ -195,7 +213,9 @@ it('updates suggestions when the cursor moves without changing text', async () =
   await userEvent.click(input);
   input.setSelectionRange(8, 8);
   fireEvent.select(input);
-  await userEvent.click(await screen.findByText('service:"api"'));
+  await userEvent.click(
+    await screen.findByRole('option', { name: 'service:"api"' }),
+  );
   expect(input).toHaveValue('service:"api" AND\nnamespace:');
 });
 

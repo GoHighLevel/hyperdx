@@ -3,7 +3,9 @@ import React, {
   use,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import cx from 'classnames';
@@ -84,6 +86,7 @@ import LogRangeFooter from '@/components/LogRangeFooter';
 import LogScrollButtons, {
   LogEdgeNavigation,
 } from '@/components/LogScrollButtons';
+import NewerLogsBar from '@/components/NewerLogsBar';
 import { searchChartConfigDefaults } from '@/defaults';
 import {
   useAliasMapFromChartConfig,
@@ -98,6 +101,7 @@ import useLiveLogQuery, {
 } from '@/hooks/useLiveLogQuery';
 import useLogScrollLoad from '@/hooks/useLogScrollLoad';
 import { useColumns, useTableMetadata } from '@/hooks/useMetadata';
+import { type NewerLogs, useNewerLogs } from '@/hooks/useNewerLogs';
 import { useGroupedPatterns } from '@/hooks/usePatterns';
 import useRowWhere, {
   INTERNAL_ROW_FIELDS,
@@ -385,6 +389,7 @@ export const RawLogTable = memo(
     generateRowId,
     onRowDetailsClick,
     onScroll,
+    newerLogs,
     onSettingsClick,
     wrapLines = false,
     columnNameMap,
@@ -422,6 +427,7 @@ export const RawLogTable = memo(
     hasNextPage?: boolean;
     highlightedLineId?: string;
     onScroll?: (scrollTop: number) => void;
+    newerLogs?: NewerLogs;
     isLive?: boolean;
     loadOnScroll?: boolean;
     loadingPaused?: boolean;
@@ -1008,6 +1014,25 @@ export const RawLogTable = memo(
     });
 
     const items = rowVirtualizer.getVirtualItems();
+
+    // Newer logs go above the ones on screen; move with them so the line being
+    // read stays where it is.
+    const lastWheelAtRef = useRef(0);
+    const firstRowKeyRef = useRef<string | undefined>(undefined);
+    const keepsPlace = newerLogs != null;
+    useLayoutEffect(() => {
+      const previousFirst = firstRowKeyRef.current;
+      firstRowKeyRef.current = virtualRowKeys[0];
+      if (!keepsPlace || !previousFirst || !tableContainerRef) return;
+      const added = virtualRowKeys.indexOf(previousFirst);
+      if (added <= 0) return;
+      // This render already measured some of the new rows. Reading the total
+      // applies those heights; the cached positions are still estimates.
+      rowVirtualizer.getTotalSize();
+      tableContainerRef.scrollTop =
+        (rowVirtualizer.scrollOffset ?? 0) +
+        (rowVirtualizer.measurementsCache[added]?.start ?? 0);
+    }, [virtualRowKeys, keepsPlace, tableContainerRef, rowVirtualizer]);
     useEffect(() => {
       rowVirtualizer.measure();
     }, [logFontSize, rowVirtualizer]);
@@ -1181,6 +1206,9 @@ export const RawLogTable = memo(
             continue.
           </Text>
         )}
+        {newerLogs && (
+          <NewerLogsBar status={newerLogs.status} onLoad={newerLogs.load} />
+        )}
         <Box pos="relative" style={{ flex: 1, minHeight: 0 }}>
           {/* Find within page search bar - floating on top right */}
           <TableSearchInput
@@ -1205,6 +1233,18 @@ export const RawLogTable = memo(
             tabIndex={loadOnScroll ? 0 : undefined}
             aria-label={loadOnScroll ? 'Chronological log results' : undefined}
             {...scrollLoad.handlers}
+            onWheel={e => {
+              scrollLoad.handlers.onWheel(e);
+              const isNewGesture = e.timeStamp - lastWheelAtRef.current > 250;
+              lastWheelAtRef.current = e.timeStamp;
+              if (
+                isNewGesture &&
+                e.deltaY < 0 &&
+                e.currentTarget.scrollTop === 0
+              ) {
+                newerLogs?.load();
+              }
+            }}
             onScroll={e => {
               if (e.target !== e.currentTarget) return;
               scrollLoad.handlers.onScroll(e);
@@ -1996,6 +2036,8 @@ function selectColumnMapWithoutAdditionalKeys(
 
 export type DBRowTableVariant = 'default' | 'muted';
 
+const NO_ROWS: Record<string, unknown>[] = [];
+
 function DBSqlRowTableComponent({
   config,
   sourceId,
@@ -2007,6 +2049,7 @@ function DBSqlRowTableComponent({
   inspectionActive = false,
   queryKeyPrefix,
   onScroll,
+  canLoadNewer = false,
   denoiseResults = false,
   onChildModalOpen,
   onExpandedRowsChange,
@@ -2040,7 +2083,9 @@ function DBSqlRowTableComponent({
     aliasWith?: WithClause[];
     [key: string]: unknown;
   }) => React.ReactNode;
-  onScroll?: (scrollTop: number) => void;
+  onScroll?: (scrollTop: number, isShowingPreviousRange: boolean) => void;
+  /** The range ends at the time of the search, so later logs may exist. */
+  canLoadNewer?: boolean;
   onInitialResultsReady?: () => void;
   onError?: (error: Error | ClickHouseQueryError) => void;
   denoiseResults?: boolean;
@@ -2160,6 +2205,23 @@ function DBSqlRowTableComponent({
     queryKeyPrefix,
     enableSmallFirstWindow,
   });
+  const newerLogsEnabled =
+    canLoadNewer &&
+    !isLive &&
+    data != null &&
+    // An empty search is only settled once every older window was read.
+    (data.data.length > 0 || (!isFetchingRows && !hasNextPage)) &&
+    mergedConfig != null &&
+    source?.kind === SourceKind.Log &&
+    isTimestampExpressionInFirstOrderBy(mergedConfigObj) &&
+    isDescendingLogConfig(mergedConfigObj);
+  const newerLogs = useNewerLogs(mergedConfig ?? config, {
+    enabled: newerLogsEnabled,
+    queryKeyPrefix: queryKeyPrefix ?? '',
+    searchRows: data?.data ?? NO_ROWS,
+    meta: data?.meta,
+    timestampValueExpression: source?.timestampValueExpression,
+  });
   const isFetching = isFetchingRows || (enabled && isPreparing);
   const error = preparationError ?? rowsError;
   const isError = preparationError != null || isRowsError;
@@ -2233,7 +2295,7 @@ function DBSqlRowTableComponent({
     });
   }, [columns, columnMap]);
   const processedRows = useMemo(() => {
-    const rows = data?.data ?? [];
+    const rows = [...newerLogs.rows, ...(data?.data ?? [])];
     return rows.map(row => {
       const newRow = { ...row };
       objectTypeColumns.forEach(c => {
@@ -2248,7 +2310,7 @@ function DBSqlRowTableComponent({
       });
       return newRow;
     });
-  }, [data, objectTypeColumns, columnMap]);
+  }, [data, newerLogs.rows, objectTypeColumns, columnMap]);
 
   const aliasMap = useMemo(
     () => chSqlToAliasMap(data?.chSql ?? { sql: '', params: {} }),
@@ -2419,7 +2481,8 @@ function DBSqlRowTableComponent({
         // onPropertySearchClick={onPropertySearchClick}
         hasNextPage={hasNextPage}
         onRowDetailsClick={_onRowDetailsClick}
-        onScroll={onScroll}
+        onScroll={scrollTop => onScroll?.(scrollTop, isPlaceholderData)}
+        newerLogs={newerLogsEnabled ? newerLogs : undefined}
         generateRowId={getRowWhere}
         isError={isError}
         error={error ?? undefined}

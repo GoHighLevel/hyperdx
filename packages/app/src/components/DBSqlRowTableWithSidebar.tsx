@@ -29,7 +29,8 @@ interface Props {
   sourceId: string;
   config: BuilderChartConfigWithDateRange;
   onError?: (error: Error | ClickHouseQueryError) => void;
-  onScroll?: (scrollTop: number) => void;
+  onScroll?: (scrollTop: number, isShowingPreviousRange: boolean) => void;
+  canLoadNewer?: boolean;
   onInitialResultsReady?: () => void;
   onSidebarOpen?: (rowId: string) => void;
   onExpandedRowsChange?: (hasExpandedRows: boolean) => void;
@@ -62,6 +63,7 @@ export default function DBSqlRowTableWithSideBar({
   config,
   onError,
   onScroll,
+  canLoadNewer,
   onInitialResultsReady,
   context,
   onExpandedRowsChange,
@@ -168,6 +170,7 @@ export default function DBSqlRowTableWithSideBar({
         renderRowDetails={renderRowDetails}
         onOpenTrace={onOpenRowTrace}
         onScroll={onScroll}
+        canLoadNewer={canLoadNewer}
         onInitialResultsReady={onInitialResultsReady}
         onError={onError}
         onExpandedRowsChange={onExpandedRowsChange}
