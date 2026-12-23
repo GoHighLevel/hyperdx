@@ -59,7 +59,7 @@ type Session = {
 
 const MAX_RETAINED_ROWS = 5000;
 
-function orderedConfig<
+export function orderedLogConfig<
   T extends ChartConfigWithOptTimestamp | ChartConfigWithOptDateRange,
 >(config: T, ordering: 'ASC' | 'DESC'): T {
   if (!isBuilderChartConfig(config)) return config;
@@ -87,7 +87,9 @@ export function chronologicalLogConfig<
   T extends ChartConfigWithOptTimestamp | ChartConfigWithOptDateRange,
 >(config: T): T {
   // An explicit newest-first choice must survive search/default normalization.
-  return isDescendingLogConfig(config) ? config : orderedConfig(config, 'ASC');
+  return isDescendingLogConfig(config)
+    ? config
+    : orderedLogConfig(config, 'ASC');
 }
 
 function createSession(
@@ -314,7 +316,7 @@ export default function useLiveLogQuery(
           edgeNavigation: { id: next.generation, edge, status: 'loading' },
           batch: {
             ...next.batch,
-            config: orderedConfig(
+            config: orderedLogConfig(
               edge === 'latest' ? latestConfig : config,
               edge === 'latest' ? 'DESC' : 'ASC',
             ),

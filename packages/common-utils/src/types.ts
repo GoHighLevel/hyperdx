@@ -2160,6 +2160,8 @@ export const SearchViewSchema = z
         from: z.number().finite(),
         to: z.number().finite(),
         isLive: z.boolean(),
+        /** Reopen as the last `liveInterval` instead of `from` and `to`. */
+        isRelative: z.boolean().optional(),
         liveInterval: z.number().int().positive(),
         refreshFrequency: z.number().int().min(1000),
       })

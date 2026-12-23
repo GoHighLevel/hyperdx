@@ -24,10 +24,30 @@ import {
 import { useQueryHistory } from '@/utils';
 
 import InputLanguageSwitch from './InputLanguageSwitch';
-import { syncLuceneCommentOverlay } from './luceneCommentOverlay';
+import {
+  getOverlayTextRect,
+  syncLuceneCommentOverlay,
+} from './luceneCommentOverlay';
 import { toggleLuceneLineComments } from './queryComments';
+import { type Suggestion, SuggestionRow } from './SuggestionRow';
 
 import styles from './AutocompleteInput.module.scss';
+
+const MAX_ROWS = 12;
+
+/**
+ * Match a value independently of its quoting: level:err and level:"err both
+ * suggest level:"error". Keep insertion text escaped.
+ */
+function unquote(text: string) {
+  return (
+    text
+      .replace(/^"/, '')
+      // A closing quote can follow pairs of escaped backslashes.
+      .replace(/(^|[^\\])((?:\\\\)*)"$/, '$1$2')
+      .replace(/\\(.)/gs, '$1')
+  );
+}
 
 export default function AutocompleteInput({
   inputRef,
@@ -52,6 +72,7 @@ export default function AutocompleteInput({
   onSubmit,
   queryHistoryType,
   enableCommentToggle = false,
+  minRows = 1,
   'data-testid': dataTestId,
 }: {
   inputRef: React.RefObject<HTMLTextAreaElement | null>;
@@ -77,9 +98,11 @@ export default function AutocompleteInput({
   language?: 'sql' | 'lucene';
   queryHistoryType?: string;
   enableCommentToggle?: boolean;
+  /** Rows shown even when the query is shorter. */
+  minRows?: number;
   'data-testid'?: string;
 }) {
-  const suggestionsLimit = 10;
+  const suggestionsLimit = 100;
   const suggestionsId = useId();
 
   const [isSearchInputFocused, _setIsSearchInputFocused] = useState(false);
@@ -157,19 +180,18 @@ export default function AutocompleteInput({
     );
   }, [variableFragment, variableOptions]);
 
+  /** The part of the field name or value typed so far. */
+  const typed = variableFragment
+    ? variableFragment
+    : completingValue
+      ? unquote(tokenPrefix.slice(colonIndex + 1))
+      : tokenPrefix;
+
   const suggestedProperties = useMemo(() => {
     if (!tokenPrefix && !showSuggestionsOnEmpty) return [];
     if (completingValue) {
       const field = tokenPrefix.slice(0, colonIndex);
-      // Match the value independently of its quoting: level:err and
-      // level:"err both suggest level:"error". Keep insertion text escaped.
-      const unquote = (text: string) =>
-        text
-          .replace(/^"/, '')
-          // A closing quote can follow pairs of escaped backslashes.
-          .replace(/(^|[^\\])((?:\\\\)*)"$/, '$1$2')
-          .replace(/\\(.)/gs, '$1');
-      const fragment = unquote(tokenPrefix.slice(colonIndex + 1)).toLowerCase();
+      const fragment = typed.toLowerCase();
       return (autocompleteOptions ?? []).filter(option => {
         const separator = option.value.indexOf(':');
         return (
@@ -188,11 +210,14 @@ export default function AutocompleteInput({
       .sort(
         (a, b) =>
           Number(b.value.toLowerCase().startsWith(fragment)) -
-          Number(a.value.toLowerCase().startsWith(fragment)),
+            Number(a.value.toLowerCase().startsWith(fragment)) ||
+          // Table columns keep their own order until a name is being typed.
+          (fragment ? a.value.localeCompare(b.value) : 0),
       )
       .map(option => ({ ...option, isField: true }));
   }, [
     tokenPrefix,
+    typed,
     completingValue,
     colonIndex,
     autocompleteOptions,
@@ -201,13 +226,7 @@ export default function AutocompleteInput({
 
   // While a `$var` fragment is being typed, variables are the only useful
   // suggestions, since no property name can match a token ending in `$…`.
-  const suggestions: {
-    value: string;
-    label: string;
-    description?: string;
-    isVariable?: boolean;
-    isField?: boolean;
-  }[] =
+  const suggestions: Suggestion[] =
     suggestedVariables.length > 0
       ? suggestedVariables.map(option => ({ ...option, isVariable: true }))
       : suggestedProperties;
@@ -220,12 +239,43 @@ export default function AutocompleteInput({
     }
   }, [isInputDropdownOpen, selectedAutocompleteIndex, suggestionsId]);
 
+  // While a word is being typed, only its suggestions show, right under it. The
+  // wide panel with examples and history is for an empty spot in the query.
+  const isCompact =
+    tokenPrefix !== '' &&
+    (suggestions.length > 0 || isLoadingValues === true || completingValue);
+  const tokenStart = tokenInfo?.start;
+  const [anchor, setAnchor] = useState<{ x: number; y: number }>();
+  useLayoutEffect(() => {
+    const overlay = commentOverlayRef.current;
+    const container = overlay?.parentElement;
+    const rect =
+      isCompact && isInputDropdownOpen && overlay && tokenStart != null
+        ? getOverlayTextRect(overlay, tokenStart)
+        : undefined;
+    if (!rect || !container) {
+      setAnchor(undefined);
+      return;
+    }
+    const box = container.getBoundingClientRect();
+    setAnchor({
+      x: Math.round(rect.left - box.left),
+      y: Math.round(rect.bottom - box.bottom),
+    });
+  }, [isCompact, isInputDropdownOpen, tokenStart, value, rightSectionWidth]);
+
   const onSelectSearchHistory = (query: string) => {
     setSelectedQueryHistoryIndex(-1);
     onChange(query); // update inputText bar
     setQueryHistory(query); // update history order
     setIsInputDropdownOpen(false); // close dropdown since we execute search
     onSubmit?.(); // search
+  };
+
+  const submitQuery = () => {
+    if (queryHistoryType && value) setQueryHistory(value);
+    onSubmit?.();
+    setIsInputDropdownOpen(false);
   };
 
   const onAcceptSuggestion = (
@@ -322,15 +372,18 @@ export default function AutocompleteInput({
         opened={isInputDropdownOpen}
         onChange={setIsInputDropdownOpen}
         position="bottom-start"
-        offset={8}
-        width="target"
+        offset={{
+          mainAxis: (anchor?.y ?? 0) + (anchor ? 4 : 8),
+          crossAxis: anchor?.x ?? 0,
+        }}
+        width={isCompact ? 'max-content' : 'target'}
         withinPortal
         closeOnClickOutside
         closeOnEscape
         styles={{
           dropdown: {
             maxWidth: inputWidth > 300 ? inputWidth : 720,
-            width: '100%',
+            ...(isCompact ? { minWidth: 280 } : { width: '100%' }),
             zIndex,
           },
         }}
@@ -348,8 +401,8 @@ export default function AutocompleteInput({
               value={value}
               size={size}
               autosize
-              minRows={1}
-              maxRows={8}
+              minRows={minRows}
+              maxRows={Math.max(minRows, MAX_ROWS)}
               data-testid={dataTestId}
               aria-autocomplete="list"
               aria-haspopup="listbox"
@@ -414,6 +467,12 @@ export default function AutocompleteInput({
                   return;
                 }
 
+                if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                  e.preventDefault();
+                  submitQuery();
+                  return;
+                }
+
                 // A newline must never accept a highlighted suggestion.
                 if (e.key === 'Enter' && e.shiftKey) return;
 
@@ -427,10 +486,11 @@ export default function AutocompleteInput({
                     !e.shiftKey &&
                     suggestions.length > 0 &&
                     selectedAutocompleteIndex < suggestions.length &&
-                    selectedAutocompleteIndex >= 0
+                    (selectedAutocompleteIndex >= 0 || typed !== '')
                   ) {
                     e.preventDefault();
-                    const selected = suggestions[selectedAutocompleteIndex];
+                    const selected =
+                      suggestions[Math.max(selectedAutocompleteIndex, 0)];
                     onAcceptSuggestion(
                       selected.value,
                       selected.isVariable,
@@ -459,11 +519,7 @@ export default function AutocompleteInput({
                     // Allow shift+enter to still create new lines
                     if (!e.shiftKey) {
                       e.preventDefault();
-                      if (queryHistoryType && value) {
-                        setQueryHistory(value);
-                      }
-                      onSubmit?.();
-                      setIsInputDropdownOpen(false);
+                      submitQuery();
                     }
                   }
                 }
@@ -499,7 +555,13 @@ export default function AutocompleteInput({
                 rightAdornment != null ||
                 enableCommentToggle ||
                 (language != null && onLanguageChange != null) ? (
-                  <div ref={ref} className={styles.rightSection}>
+                  <div
+                    ref={ref}
+                    className={cx(
+                      styles.rightSection,
+                      minRows > 1 && styles.firstLine,
+                    )}
+                  >
                     {rightAdornment}
                     {enableCommentToggle && (
                       <Tooltip label="Comment or uncomment query lines (Command/Ctrl+/)">
@@ -550,12 +612,17 @@ export default function AutocompleteInput({
           </div>
         </Popover.Target>
         <Popover.Dropdown className={styles.dropdown}>
-          {aboveSuggestions != null && (
+          {!isCompact && aboveSuggestions != null && (
             <div className={styles.aboveSuggestions}>{aboveSuggestions}</div>
           )}
           <div>
             {(suggestions.length > 0 || isLoadingValues || completingValue) && (
-              <div className={styles.suggestionsSection}>
+              <div
+                className={cx(
+                  styles.suggestionsSection,
+                  isCompact && styles.compact,
+                )}
+              >
                 <div className={styles.suggestionsHeaderRow}>
                   <div className={styles.suggestionsHeader}>
                     {suggestedVariables.length > 0
@@ -569,7 +636,7 @@ export default function AutocompleteInput({
                   </div>
                   {suggestions.length > suggestionsLimit && (
                     <div className={styles.suggestionsLimit}>
-                      (Showing Top {suggestionsLimit})
+                      (First {suggestionsLimit} of {suggestions.length})
                     </div>
                   )}
                 </div>
@@ -588,40 +655,36 @@ export default function AutocompleteInput({
                   )}
                   {suggestions
                     .slice(0, suggestionsLimit)
-                    .map(
-                      (
-                        { value, label, description, isVariable, isField },
-                        i,
-                      ) => (
-                        <div
-                          className={cx(
-                            styles.suggestionItem,
-                            selectedAutocompleteIndex === i && styles.selected,
-                          )}
-                          role="option"
-                          id={`${suggestionsId}-${i}`}
-                          aria-selected={selectedAutocompleteIndex === i}
-                          data-testid="autocomplete-suggestion"
-                          key={value}
-                          onMouseDown={e => e.preventDefault()}
-                          onMouseOver={() => {
-                            setSelectedAutocompleteIndex(i);
-                          }}
-                          onClick={() => {
-                            onAcceptSuggestion(value, isVariable, isField);
-                          }}
-                        >
-                          <span className={styles.suggestionLabel}>
-                            {label}
-                          </span>
-                          {description != null && (
-                            <div className={styles.suggestionDescription}>
-                              {description}
-                            </div>
-                          )}
-                        </div>
-                      ),
-                    )}
+                    .map((suggestion, i) => (
+                      <div
+                        className={cx(
+                          styles.suggestionItem,
+                          selectedAutocompleteIndex === i && styles.selected,
+                        )}
+                        role="option"
+                        // The bold part would otherwise split the name.
+                        aria-label={[suggestion.label, suggestion.description]
+                          .filter(Boolean)
+                          .join('. ')}
+                        id={`${suggestionsId}-${i}`}
+                        aria-selected={selectedAutocompleteIndex === i}
+                        data-testid="autocomplete-suggestion"
+                        key={suggestion.value}
+                        onMouseDown={e => e.preventDefault()}
+                        onMouseOver={() => {
+                          setSelectedAutocompleteIndex(i);
+                        }}
+                        onClick={() => {
+                          onAcceptSuggestion(
+                            suggestion.value,
+                            suggestion.isVariable,
+                            suggestion.isField,
+                          );
+                        }}
+                      >
+                        <SuggestionRow suggestion={suggestion} typed={typed} />
+                      </div>
+                    ))}
                 </div>
                 <div className={styles.keyboardHint}>
                   ↑ ↓ choose · Tab / Enter insert · Shift+Enter new line ·
@@ -630,8 +693,11 @@ export default function AutocompleteInput({
               </div>
             )}
           </div>
-          {belowSuggestions != null && (
+          {!isCompact && belowSuggestions != null && (
             <div className={styles.belowSuggestions}>{belowSuggestions}</div>
+          )}
+          {isCompact && aboveSuggestions != null && (
+            <div className={styles.belowSuggestions}>{aboveSuggestions}</div>
           )}
           <div>
             {showSearchHistory && (

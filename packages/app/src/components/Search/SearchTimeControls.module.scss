@@ -1,0 +1,38 @@
+.group {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  height: 30px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--mantine-radius-default);
+
+  > :not(:first-child) {
+    border-left: 1px solid var(--color-border);
+  }
+
+  button {
+    height: 100%;
+    border-radius: 0;
+  }
+
+  input {
+    height: 28px;
+    min-height: 28px;
+
+    /* Room for the caret and the time zone badge. */
+    padding-right: 66px;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+    text-overflow: ellipsis;
+  }
+}
+
+.badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--color-bg-neutral);
+  color: var(--color-text);
+  font-size: 10px;
+  line-height: 16px;
+}

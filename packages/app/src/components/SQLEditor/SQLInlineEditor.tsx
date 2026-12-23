@@ -80,6 +80,8 @@ type SQLInlineEditorProps = {
   // them as completions, and warn about the references that won't work.
   enableVariables?: boolean;
   enableCommentToggle?: boolean;
+  /** Rows shown even when the expression is shorter. */
+  minRows?: number;
 };
 
 export const createToggleCommentKeyBinding = () => ({
@@ -87,7 +89,7 @@ export const createToggleCommentKeyBinding = () => ({
   run: toggleComment,
 });
 
-const MAX_EDITOR_HEIGHT = '150px';
+const MAX_EDITOR_HEIGHT = 'var(--editor-max-height, 150px)';
 
 export default function SQLInlineEditor({
   tableConnection,
@@ -114,6 +116,7 @@ export default function SQLInlineEditor({
   intersectFields,
   enableVariables = false,
   enableCommentToggle = false,
+  minRows = 1,
 }: SQLInlineEditorProps & TableConnectionChoice) {
   const { colorScheme } = useMantineColorScheme();
   const _tableConnections = tableConnection
@@ -284,6 +287,17 @@ export default function SQLInlineEditor({
     ];
   }, [parentRef]);
 
+  const submit = useCallback(() => {
+    if (onSubmit == null) {
+      return false;
+    }
+    if (queryHistoryType && ref?.current?.view) {
+      setQueryHistory(ref?.current?.view.state.doc.toString());
+    }
+    onSubmit();
+    return true;
+  }, [onSubmit, queryHistoryType, setQueryHistory]);
+
   const cmExtensions = useMemo(
     () => [
       ...tooltipExt,
@@ -302,19 +316,8 @@ export default function SQLInlineEditor({
       // Configure Enter key to submit search, and Shift + Enter to insert new line when multiline is allowed
       Prec.highest(
         keymap.of([
-          {
-            key: 'Enter',
-            run: () => {
-              if (onSubmit == null) {
-                return false;
-              }
-              if (queryHistoryType && ref?.current?.view) {
-                setQueryHistory(ref?.current?.view.state.doc.toString());
-              }
-              onSubmit();
-              return true;
-            },
-          },
+          { key: 'Enter', run: submit },
+          { key: 'Mod-Enter', run: submit },
           ...(allowMultiline
             ? [
                 {
@@ -338,14 +341,7 @@ export default function SQLInlineEditor({
         },
       ]),
     ],
-    [
-      allowMultiline,
-      enableCommentToggle,
-      onSubmit,
-      queryHistoryType,
-      setQueryHistory,
-      tooltipExt,
-    ],
+    [allowMultiline, enableCommentToggle, submit, tooltipExt],
   );
 
   const onClickCodeMirror = useCallback(() => {
@@ -370,7 +366,14 @@ export default function SQLInlineEditor({
   return (
     <div
       className={styles.wrapper}
-      style={{ ['--editor-base-height' as string]: `${baseHeight}px` }}
+      style={{
+        ['--editor-base-height' as string]: `${baseHeight}px`,
+        // Lines are 1.4em tall; the 8px is CodeMirror's own padding.
+        ...(minRows > 1 && {
+          ['--editor-content-min-height' as string]: `calc(${minRows * 1.4}em + 8px)`,
+          ['--editor-max-height' as string]: '240px',
+        }),
+      }}
       data-expanded={isExpanded ? 'true' : undefined}
     >
       <Paper

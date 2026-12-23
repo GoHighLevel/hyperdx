@@ -279,7 +279,9 @@ describe('SearchWhereInput', () => {
 
       await user.type(input, 'ServiceName:$s');
 
-      expect(await screen.findByText('$svc')).toBeInTheDocument();
+      expect(
+        await screen.findByRole('option', { name: /^\$svc/, hidden: true }),
+      ).toBeInTheDocument();
       expect(
         screen.getByText(/The selected values of svc\. Expands to: \("api"\)/),
       ).toBeInTheDocument();
@@ -290,7 +292,9 @@ describe('SearchWhereInput', () => {
       const input = renderWithVariables();
 
       await user.type(input, 'ServiceName:$s');
-      await user.click(await screen.findByText('$svc'));
+      await user.click(
+        await screen.findByRole('option', { name: /^\$svc/, hidden: true }),
+      );
 
       await waitFor(() => expect(input).toHaveValue('ServiceName:$svc'));
     });
@@ -303,9 +307,13 @@ describe('SearchWhereInput', () => {
       await user.type(input, '$__');
 
       await waitFor(() =>
-        expect(screen.queryByText('$__filter')).not.toBeInTheDocument(),
+        expect(
+          screen.queryByRole('option', { name: /^\$__filter/, hidden: true }),
+        ).not.toBeInTheDocument(),
       );
-      expect(screen.queryByText('$svc')).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('option', { name: /^\$svc/, hidden: true }),
+      ).not.toBeInTheDocument();
     });
 
     it('explains the query with the selected values, not the reference', async () => {
@@ -351,7 +359,9 @@ describe('SearchWhereInput', () => {
           screen.queryByText('Dashboard variables'),
         ).not.toBeInTheDocument(),
       );
-      expect(screen.queryByText('$svc')).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('option', { name: /^\$svc/, hidden: true }),
+      ).not.toBeInTheDocument();
     });
   });
 

@@ -48,3 +48,25 @@ export function syncLuceneCommentOverlay(
   overlay.scrollTop = input.scrollTop;
   overlay.scrollLeft = input.scrollLeft;
 }
+
+/** Where the character at `offset` of the query is painted. */
+export function getOverlayTextRect(
+  overlay: HTMLPreElement,
+  offset: number,
+): DOMRect | undefined {
+  const document = overlay.ownerDocument;
+  const walker = document.createTreeWalker(overlay, NodeFilter.SHOW_TEXT);
+  let remaining = offset;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const length = node.textContent?.length ?? 0;
+    if (remaining < length) {
+      const range = document.createRange();
+      range.setStart(node, remaining);
+      range.setEnd(node, remaining + 1);
+      // jsdom has no text layout.
+      return range.getBoundingClientRect?.();
+    }
+    remaining -= length;
+  }
+  return undefined;
+}

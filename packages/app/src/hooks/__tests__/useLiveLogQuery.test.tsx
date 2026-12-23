@@ -37,6 +37,7 @@ const response = (rows: number[] = [], overrides = {}) => ({
   hasNextPage: true,
   isFetching: false,
   isLoading: false,
+  isPlaceholderData: false,
   isError: false,
   error: null,
   refreshedUntil: undefined,

@@ -19,7 +19,7 @@ jest.mock('@/useUserPreferences', () => ({
 describe('live time labels', () => {
   const minute = 60_000;
   it('names every live window, including ones without a preset', () => {
-    expect(getLiveTimeLabel(15 * minute)).toBe('Live Tail');
+    expect(getLiveTimeLabel(15 * minute)).toBe('Last 15 minutes');
     expect(getLiveTimeLabel(60 * minute)).toBe('Last 1 hour');
     expect(getLiveTimeLabel(120 * minute)).toBe('Last 2 hours');
   });

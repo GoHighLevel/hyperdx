@@ -61,6 +61,11 @@
   display: flex;
   align-items: center;
   height: 100%;
+
+  &.firstLine {
+    align-items: flex-start;
+    padding-top: 3px;
+  }
 }
 
 .textarea {
@@ -137,9 +142,16 @@
 }
 
 .suggestionItem {
-  padding: 0.5rem 0.75rem;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.25rem 0.75rem;
   overflow-wrap: anywhere;
   cursor: pointer;
+
+  strong {
+    font-weight: 700;
+  }
 
   &.selected {
     background-color: var(--color-bg-muted);
@@ -157,8 +169,28 @@
   font-size: 0.75rem;
 }
 
-.suggestionLabel {
-  margin-right: 0.25rem;
+.suggestionIcon {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--color-text-brand);
+}
+
+.suggestionType {
+  color: var(--color-text-muted);
+}
+
+.compact {
+  border-top: none;
+  padding-top: 0.25rem;
+
+  .suggestionsHeaderRow {
+    margin: 0.25rem 0;
+    font-size: 0.75rem;
+  }
+
+  .suggestionsList {
+    max-height: 340px;
+  }
 }
 
 // What a suggestion means and, for a variable, what it expands to right now.

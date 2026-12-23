@@ -1,3 +1,4 @@
+import cx from 'classnames';
 import { FieldPath, useController, UseControllerProps } from 'react-hook-form';
 import { TableConnectionChoice } from '@hyperdx/common-utils/dist/core/metadata';
 import { ActionIcon, Box, Flex, Kbd, Tooltip } from '@mantine/core';
@@ -122,6 +123,8 @@ export type SearchWhereInputProps = {
   parentRef?: HTMLElement | null;
   /** Whether the dashboard variables in scope apply to this expression. */
   enableVariables?: boolean;
+  /** Rows shown even when the query is shorter (default 1). */
+  minRows?: number;
 } & TableConnectionChoice &
   UseControllerProps<any>;
 
@@ -171,6 +174,7 @@ export default function SearchWhereInput({
   sourceId,
   parentRef,
   enableVariables = false,
+  minRows = 1,
 }: SearchWhereInputProps) {
   const [syntaxRefOpened, { open: openSyntaxRef, close: closeSyntaxRef }] =
     useDisclosure(false);
@@ -200,7 +204,7 @@ export default function SearchWhereInput({
         language={language}
       />
       <Box
-        className={styles.root}
+        className={cx(styles.root, minRows > 1 && styles.tall)}
         style={{
           width,
           maxWidth,
@@ -208,7 +212,7 @@ export default function SearchWhereInput({
         }}
       >
         <Flex
-          align="center"
+          align={minRows > 1 ? 'flex-start' : 'center'}
           className={`${styles.languageSwitch} ${sizeClass}`}
           data-testid="where-language-switch"
           onMouseDown={e => e.preventDefault()}
@@ -248,6 +252,7 @@ export default function SearchWhereInput({
               parentRef={parentRef}
               enableVariables={enableVariables}
               enableCommentToggle
+              minRows={minRows}
             />
           ) : (
             <SearchInputV2
@@ -265,6 +270,7 @@ export default function SearchWhereInput({
               sourceId={sourceId}
               enableVariables={enableVariables}
               enableCommentToggle
+              minRows={minRows}
             />
           )}
           {enableHotkey && (

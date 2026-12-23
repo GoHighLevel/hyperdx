@@ -58,6 +58,7 @@ export default function SearchInputV2({
   sourceId,
   enableVariables = false,
   enableCommentToggle = false,
+  minRows,
   'data-testid': dataTestId,
   ...props
 }: {
@@ -74,6 +75,7 @@ export default function SearchInputV2({
   sourceId?: string;
   enableVariables?: boolean;
   enableCommentToggle?: boolean;
+  minRows?: number;
   'data-testid'?: string;
 } & UseControllerProps<any> &
   TableConnectionChoice) {
@@ -167,6 +169,7 @@ export default function SearchInputV2({
       onSubmit={onSubmit}
       queryHistoryType={queryHistoryType}
       enableCommentToggle={enableCommentToggle}
+      minRows={minRows}
       data-testid={dataTestId}
       rightAdornment={
         hasVariableIssues(variableIssues) ? (

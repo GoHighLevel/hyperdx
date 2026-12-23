@@ -27,6 +27,10 @@ export default function SearchDashboardPage({
       from: String(view.time.from),
       to: String(view.time.to),
       isLive: String(view.time.isLive),
+      // A link with its own dates must not turn into the saved relative range.
+      ...(view.time.isRelative && router.query.from == null
+        ? { relativeTime: 'true' }
+        : {}),
       liveInterval: String(view.time.liveInterval),
       refreshFrequency: String(view.time.refreshFrequency),
       mode: view.analysisMode,

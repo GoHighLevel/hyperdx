@@ -113,6 +113,11 @@ export const DEFAULT_CODE_MIRROR_BASIC_SETUP = {
   highlightActiveLineGutter: false,
 };
 
+// The IconCube outline from Tabler, the same mark the Lucene input uses.
+const FIELD_ICON = `url("data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16.008v-8.018a1.98 1.98 0 0 0-1-1.717l-7-4.008a2.016 2.016 0 0 0-2 0l-7 4.008c-.619.355-1 1.01-1 1.718v8.018c0 .709.381 1.363 1 1.717l7 4.008a2.016 2.016 0 0 0 2 0l7-4.008c.619-.355 1-1.01 1-1.718M12 22v-10M12 12l8.73-5.04M3.27 6.96l8.73 5.04"/></svg>',
+)}")`;
+
 export const createCodeMirrorStyleTheme = (maxEditorHeight?: string) =>
   EditorView.baseTheme({
     '&.cm-editor.cm-focused': {
@@ -139,7 +144,7 @@ export const createCodeMirrorStyleTheme = (maxEditorHeight?: string) =>
     },
     '& .cm-tooltip-autocomplete > ul': {
       fontFamily: 'inherit',
-      maxHeight: '300px',
+      maxHeight: '300px !important',
     },
     '& .cm-tooltip-autocomplete > ul > li': {
       padding: '4px 8px',
@@ -185,8 +190,30 @@ export const createCodeMirrorStyleTheme = (maxEditorHeight?: string) =>
       marginRight: '6px',
       opacity: 0.7,
     },
+    '& .cm-completionIcon-variable': {
+      color: 'var(--color-text-brand)',
+      opacity: 1,
+    },
+    '& .cm-completionIcon-variable:after': {
+      content: '"" !important',
+      display: 'inline-block',
+      width: '14px',
+      height: '14px',
+      verticalAlign: 'middle',
+      backgroundColor: 'currentColor',
+      mask: `${FIELD_ICON} center / contain no-repeat`,
+    },
+    '& .cm-completionMatchedText': {
+      textDecoration: 'none !important',
+      fontWeight: 700,
+    },
     '& .cm-scroller': {
       overflowX: 'hidden',
+    },
+    // Base themes are shared by every editor on the page, so one editor's own
+    // height has to come from its wrapper.
+    '& .cm-content': {
+      minHeight: 'var(--editor-content-min-height, 0)',
     },
     ...(maxEditorHeight
       ? {

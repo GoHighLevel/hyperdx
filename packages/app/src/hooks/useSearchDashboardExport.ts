@@ -41,15 +41,15 @@ export function useSearchDashboardExport({
   const { userPreferences } = useUserPreferences();
   const layout = useDeveloperUI();
   const update = useUpdateDashboard();
-  const capture = () => {
-    if (!sources || !shared || !personal.isLoaded) {
-      throw new Error(
-        'Filters are still loading. Try exporting again in a moment.',
-      );
+  const capture = (edits: Partial<SearchView['search']> = {}) => {
+    // A dashboard's own view can lack pins, and then no request will load them.
+    const isDashboardView = view?.sourceId === search.source;
+    if (!sources || (!isDashboardView && (!shared || !personal.isLoaded))) {
+      throw new Error('Filters are still loading. Try again in a moment.');
     }
-    return SearchViewSchema.parse({
+    const result = SearchViewSchema.safeParse({
       version: 1,
-      search,
+      search: { ...search, ...edits },
       time,
       analysisMode,
       patternColumn,
@@ -60,15 +60,21 @@ export function useSearchDashboardExport({
         ...userPreferences,
         logFontSize: userPreferences.logFontSize ?? 10,
       },
-      sharedPins: shared.team
-        ? { fields: shared.team.fields, filters: shared.team.filters }
-        : { fields: [], filters: {} },
+      sharedPins: {
+        fields: shared?.team?.fields ?? [],
+        filters: shared?.team?.filters ?? {},
+      },
       personalPins: {
         fields: personal.fields,
         filters: personal.filters,
         dismissedFields: personal.dismissedFields,
       },
     });
+    if (!result.success) {
+      const [issue] = result.error.issues;
+      throw new Error(`Not saved: ${issue.path.join(' > ')}: ${issue.message}`);
+    }
+    return result.data;
   };
   const reportError = (error: unknown) =>
     notifications.show({
@@ -98,12 +104,12 @@ export function useSearchDashboardExport({
         reportError(error);
       }
     },
-    saveView: async () => {
+    saveView: async (edits?: Partial<SearchView['search']>) => {
       if (!dashboard) return;
       try {
         await update.mutateAsync({
           id: dashboard.id,
-          searchView: capture(),
+          searchView: capture(edits),
         });
         notifications.show({ color: 'green', message: 'Dashboard updated.' });
       } catch (error) {

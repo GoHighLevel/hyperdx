@@ -6,14 +6,17 @@ import { parseTimeRangeInput } from './utils';
 
 export default function TimeRangePreview({
   inputValue,
+  range,
   isUTC,
 }: {
   inputValue: string;
+  /** The exact range, when known; the text may leave out seconds. */
+  range?: [Date, Date];
   isUTC: boolean;
 }) {
   const [start, end] = useMemo(
-    () => parseTimeRangeInput(inputValue, isUTC),
-    [inputValue, isUTC],
+    () => range ?? parseTimeRangeInput(inputValue, isUTC),
+    [range, inputValue, isUTC],
   );
   const valid =
     start &&
