@@ -76,6 +76,8 @@ jest.mock('nuqs', () => ({
         return ['results', mockSetAnalysisMode];
       case 'isLive':
         return [true, mockSetIsLive];
+      case 'liveInterval':
+        return [900_000, jest.fn()];
       case 'denoise':
         return [false, jest.fn()];
       default:

@@ -31,10 +31,7 @@ import { escapeFilterStateKeys, usePinnedFilters } from '@/searchFilters';
 import { useSource } from '@/source';
 import { mergePath } from '@/utils';
 
-import {
-  isDefaultVisibleFilter,
-  sharedFilterFieldsForColumns,
-} from './personalFilterDefaults';
+import { isDefaultVisibleFilter } from './personalFilterDefaults';
 import { useQueriedFields } from './useQueriedFields';
 import { toQuotedClickHouseKeyExpression } from './utils';
 
@@ -142,13 +139,7 @@ function useFacets({
   } = queryScoped ? scopedFields : broadFields;
 
   const { isFieldPinned, isSharedFieldPinned, getPinnedFields } =
-    usePinnedFilters(
-      sourceId ?? null,
-      sharedFilterFieldsForColumns(
-        source?.kind,
-        columns ? knownColumns : undefined,
-      ),
-    );
+    usePinnedFilters(sourceId ?? null);
 
   const availableFacetKeys = useMemo(() => {
     const aliases = new Set(chartConfig.with?.map(clause => clause.name));

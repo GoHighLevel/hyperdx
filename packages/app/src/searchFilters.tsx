@@ -335,19 +335,12 @@ export type FilterStateHook = ReturnType<typeof useSearchPageFilterState>;
 export function mergePinnedData(
   team: { fields: string[]; filters: PinnedFilters } | null,
   personal: { fields: string[]; filters: PinnedFilters } | null,
-  sharedFields?: readonly string[],
 ): { fields: string[]; filters: PinnedFilters } {
-  const teamFields = (team?.fields ?? []).filter(
-    field => !sharedFields || sharedFields.includes(field),
-  );
+  const teamFields = team?.fields ?? [];
   const personalFields = personal?.fields ?? [];
   const fields = [...new Set([...teamFields, ...personalFields])];
 
-  const teamFilters = Object.fromEntries(
-    Object.entries(team?.filters ?? {}).filter(
-      ([field]) => !sharedFields || sharedFields.includes(field),
-    ),
-  );
+  const teamFilters = team?.filters ?? {};
   const personalFilters = personal?.filters ?? {};
   const allKeys = new Set([
     ...Object.keys(teamFilters),
@@ -397,10 +390,7 @@ function toggleValueInFilters(
   return updated;
 }
 
-export function usePinnedFilters(
-  sourceId: string | null,
-  sharedFields?: readonly string[],
-) {
+export function usePinnedFilters(sourceId: string | null) {
   const { canManageShared } = usePermissions();
   const personal = usePersonalPinnedFilters(sourceId);
 
@@ -427,19 +417,14 @@ export function usePinnedFilters(
     [optimisticTeam, sourceId, teamApiData],
   );
 
-  const visibleTeam = useMemo(
-    () => mergePinnedData(effectiveTeam, null, sharedFields),
-    [effectiveTeam, sharedFields],
-  );
-
   // Merge team + personal into a unified view for read operations
   const { fields: pinnedFields, filters: pinnedFilters } = useMemo(
     () =>
-      mergePinnedData(visibleTeam, {
+      mergePinnedData(effectiveTeam, {
         fields: personal.fields,
         filters: personal.filters,
       }),
-    [visibleTeam, personal.fields, personal.filters],
+    [effectiveTeam, personal.fields, personal.filters],
   );
 
   // Debounce for team API writes, cancelled on unmount to prevent stale writes.
@@ -460,7 +445,8 @@ export function usePinnedFilters(
     (newFields: string[], newFilters: PinnedFilters) => {
       if (!sourceId || !canManageShared) return;
 
-      setOptimisticTeam({ sourceId, fields: newFields, filters: newFilters });
+      const next = { sourceId, fields: newFields, filters: newFilters };
+      setOptimisticTeam(next);
 
       if (pendingTeamUpdateRef.current) {
         clearTimeout(pendingTeamUpdateRef.current);
@@ -473,7 +459,9 @@ export function usePinnedFilters(
             filters: newFilters,
           },
           {
-            onSettled: () => setOptimisticTeam(null),
+            // A newer change may be waiting; it already includes this one.
+            onSettled: () =>
+              setOptimisticTeam(current => (current === next ? null : current)),
           },
         );
         pendingTeamUpdateRef.current = null;
@@ -537,9 +525,9 @@ export function usePinnedFilters(
       const currentFilters = { ...effectiveTeam.filters };
       const fieldIndex = currentFields.indexOf(field);
 
-      if (fieldIndex >= 0) {
-        // Removing field from shared, also clean up its filter values
-        const newFields = currentFields.filter((_, i) => i !== fieldIndex);
+      // A field is also shared when only its values are.
+      if (fieldIndex >= 0 || currentFilters[field]?.length) {
+        const newFields = currentFields.filter(f => f !== field);
         delete currentFilters[field];
         flushTeamUpdate(newFields, currentFilters);
       } else {
@@ -554,12 +542,12 @@ export function usePinnedFilters(
     (field: string): boolean => {
       // A field is shared if it's in the fields list OR has shared filter values
       return (
-        visibleTeam.fields.includes(field) ||
-        (visibleTeam.filters[field] != null &&
-          visibleTeam.filters[field].length > 0)
+        effectiveTeam.fields.includes(field) ||
+        (effectiveTeam.filters[field] != null &&
+          effectiveTeam.filters[field].length > 0)
       );
     },
-    [visibleTeam],
+    [effectiveTeam],
   );
 
   // Team pin: value-level (MongoDB via API, debounced)
@@ -582,10 +570,10 @@ export function usePinnedFilters(
 
   const isSharedFilterPinned = useCallback(
     (property: string, value: string | boolean): boolean => {
-      const vals = visibleTeam.filters[property];
+      const vals = effectiveTeam.filters[property];
       return vals != null && vals.some(v => v === value);
     },
-    [visibleTeam],
+    [effectiveTeam],
   );
 
   const resetPersonalPins = useCallback(() => {
@@ -605,9 +593,9 @@ export function usePinnedFilters(
 
   const hasSharedPins = useMemo(
     () =>
-      visibleTeam.fields.length > 0 ||
-      Object.keys(visibleTeam.filters).length > 0,
-    [visibleTeam],
+      effectiveTeam.fields.length > 0 ||
+      Object.keys(effectiveTeam.filters).length > 0,
+    [effectiveTeam],
   );
 
   return {
@@ -621,6 +609,7 @@ export function usePinnedFilters(
     isFieldPinned,
     getPinnedFields,
     pinnedFilters,
+    sharedPins: effectiveTeam,
     toggleSharedFieldPin,
     isSharedFieldPinned,
     toggleSharedFilterPin,

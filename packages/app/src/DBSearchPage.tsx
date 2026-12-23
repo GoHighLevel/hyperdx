@@ -171,7 +171,8 @@ import SourceSchemaPreview, {
   isSourceSchemaPreviewEnabled,
 } from './components/SourceSchemaPreview';
 import {
-  getRelativeTimeOptionLabel,
+  getLiveTimeLabel,
+  isLiveTimeLabel,
   LIVE_TAIL_DURATION_MS,
 } from './components/TimePicker/utils';
 import {
@@ -1298,6 +1299,11 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
   const { data: inputSourceObjs } = useSources();
   const inputSourceObj = inputSourceObjs?.find(s => s.id === inputSource);
 
+  const [interval, setInterval] = useQueryState(
+    'liveInterval',
+    parseAsInteger.withDefault(LIVE_TAIL_DURATION_MS),
+  );
+
   const [displayedTimeInputValue, setDisplayedTimeInputValue] =
     useState('Live Tail');
 
@@ -1404,6 +1410,10 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
   }, []);
 
   const onSubmit = useCallback(() => {
+    // Typing a time range over the live label means the user wants that range.
+    if (isLive && !isLiveTimeLabel(displayedTimeInputValue, interval)) {
+      setIsLive(false);
+    }
     onSearch(displayedTimeInputValue);
     handleSubmit(
       ({ select, where, whereLanguage, source, filters, orderBy }) => {
@@ -1424,6 +1434,9 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
     handleSubmit,
     setSearchedConfig,
     displayedTimeInputValue,
+    interval,
+    isLive,
+    setIsLive,
     onSearch,
     setQueryErrors,
     draftPatternColumn,
@@ -1820,11 +1833,6 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
   // State for collapsing all expanded rows when resuming live tail
   const [collapseAllRows, setCollapseAllRows] = useState(false);
 
-  const [interval, setInterval] = useQueryState(
-    'liveInterval',
-    parseAsInteger.withDefault(LIVE_TAIL_DURATION_MS),
-  );
-
   const [refreshFrequency] = useQueryState(
     'refreshFrequency',
     parseAsInteger.withDefault(DEFAULT_REFRESH_FREQUENCY),
@@ -1851,20 +1859,17 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
     denoise: denoiseResults,
   });
 
-  const updateRelativeTimeInputValue = useCallback((interval: number) => {
-    const label = getRelativeTimeOptionLabel(interval);
-    if (label) {
-      setDisplayedTimeInputValue(label);
-    }
-  }, []);
-
+  // Live mode can also start from a link or the Back button, so the label follows
+  // the mode itself. Keep "Last 15 minutes" if picked: it equals "Live Tail".
   useEffect(() => {
     if (isReady && isLive) {
-      updateRelativeTimeInputValue(interval);
+      setDisplayedTimeInputValue(current =>
+        isLiveTimeLabel(current, interval)
+          ? current
+          : getLiveTimeLabel(interval),
+      );
     }
-    // we only want this to run on initial mount
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [updateRelativeTimeInputValue, searchedConfig.source, isReady]);
+  }, [interval, isLive, isReady, searchedConfig.source]);
 
   useLiveUpdate({
     // Ascending logs use explicit chronological navigation. Descending logs
@@ -1888,12 +1893,11 @@ function SearchPageContents({ dashboard }: { dashboard?: Dashboard }) {
 
   const handleResumeLiveTail = useCallback(() => {
     setIsLive(true);
-    updateRelativeTimeInputValue(interval);
     // Trigger collapsing all expanded rows
     setCollapseAllRows(true);
     // Reset the collapse trigger after a short delay
     setTimeout(() => setCollapseAllRows(false), 100);
-  }, [interval, updateRelativeTimeInputValue, setIsLive]);
+  }, [setIsLive]);
 
   const dbSqlRowTableConfig = useMemo(() => {
     if (chartConfig == null) {

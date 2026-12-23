@@ -59,7 +59,6 @@ import {
 } from '@/hooks/useMetadata';
 import useResizable from '@/hooks/useResizable';
 import { useStableCallback } from '@/hooks/useStableCallback';
-import { usePinnedFiltersApi } from '@/pinnedFilters';
 import {
   FilterStateHook,
   IS_ROOT_SPAN_COLUMN_NAME,
@@ -78,12 +77,15 @@ import { FilterSettingsPanel } from './DBSearchPageFilters/FilterSettingsPopover
 import { FilterSkeleton } from './DBSearchPageFilters/FilterSkeleton';
 import { useFetchFacets } from './DBSearchPageFilters/hooks';
 import { NestedFilterGroup } from './DBSearchPageFilters/NestedFilterGroup';
-import { sharedFilterFieldsForColumns } from './DBSearchPageFilters/personalFilterDefaults';
 import {
   PinShareIndicator,
   PinShareMenu,
 } from './DBSearchPageFilters/PinShareMenu';
 import { SharedFiltersSection } from './DBSearchPageFilters/SharedFilters';
+import {
+  GroupExpansionMemory,
+  useGroupExpansion,
+} from './DBSearchPageFilters/useGroupExpansion';
 import {
   filterKeyPath,
   getFilterStateEntry,
@@ -469,7 +471,7 @@ type SelectedValues = {
   range?: { min: number; max: number };
 };
 
-export type FilterGroupProps = {
+export type FilterGroupProps = GroupExpansionMemory & {
   queryEnabled?: boolean;
   summarySourceId?: string;
   name: string;
@@ -1090,6 +1092,8 @@ export const FilterGroup = ({
   hasLoadedMore,
   onExpand,
   isDefaultExpanded,
+  rememberedExpanded,
+  onExpandedChange,
   showFilterCounts,
   showLogCounts = true,
   queryEnabled = true,
@@ -1100,7 +1104,11 @@ export const FilterGroup = ({
   isSeverityField,
   onRangeChange,
 }: FilterGroupProps) => {
-  const [isExpanded, setExpanded] = useState(isDefaultExpanded ?? false);
+  const { isExpanded, setExpanded } = useGroupExpansion({
+    isDefaultExpanded,
+    rememberedExpanded,
+    onExpandedChange,
+  });
   const [showDistributions, setShowDistributions] = useState(false);
   const [isFetchingDistribution, setIsFetchingDistribution] = useState(false);
   const hasRequestedInitialValuesRef = useRef(false);
@@ -1118,21 +1126,22 @@ export const FilterGroup = ({
       setExpanded(true);
     }
     setShowDistributions(!showDistributions);
-  }, [onExpand, showDistributions]);
+  }, [onExpand, setExpanded, showDistributions]);
 
   const onDistributionError = useCallback(() => {
     setShowDistributions(false);
   }, []);
 
   useEffect(() => {
-    if (isDefaultExpanded) {
-      setExpanded(true);
-      if (!hasRequestedInitialValuesRef.current) {
-        hasRequestedInitialValuesRef.current = true;
-        onExpand?.();
-      }
+    if (
+      isDefaultExpanded &&
+      isExpanded &&
+      !hasRequestedInitialValuesRef.current
+    ) {
+      hasRequestedInitialValuesRef.current = true;
+      onExpand?.();
     }
-  }, [isDefaultExpanded, onExpand]);
+  }, [isDefaultExpanded, isExpanded, onExpand]);
 
   const totalAppliedFiltersSize =
     selectedValues.included.size +
@@ -1153,7 +1162,10 @@ export const FilterGroup = ({
       value={isExpanded ? displayName : null}
       onChange={v => {
         const willExpand = v === displayName;
-        if (willExpand && !isExpanded) onExpand?.();
+        if (willExpand && !isExpanded) {
+          hasRequestedInitialValuesRef.current = true;
+          onExpand?.();
+        }
         setExpanded(willExpand);
       }}
     >
@@ -1326,10 +1338,6 @@ const DBSearchPageFiltersComponent = ({
     () => (columns ? new Set(columns.map(c => c.name)) : new Set<string>()),
     [columns],
   );
-  const sharedFields = sharedFilterFieldsForColumns(
-    source?.kind,
-    columns ? knownColumns : undefined,
-  );
 
   const {
     toggleFilterPin,
@@ -1338,8 +1346,9 @@ const DBSearchPageFiltersComponent = ({
     isFieldPinned,
     getPinnedFields,
     pinnedFilters,
-    toggleSharedFieldPin,
-    isSharedFieldPinned,
+    sharedPins,
+    toggleSharedFieldPin: toggleStoredSharedFieldPin,
+    isSharedFieldPinned: isStoredSharedFieldPinned,
     toggleSharedFilterPin,
     isSharedFilterPinned,
     resetPersonalPins,
@@ -1348,7 +1357,24 @@ const DBSearchPageFiltersComponent = ({
     hasSharedPins,
     rememberFields,
     personalPinsLoaded,
-  } = usePinnedFilters(sourceId ?? null, sharedFields);
+  } = usePinnedFilters(sourceId ?? null);
+
+  // JSON fields can be saved as `json.path` but are listed as `toString(json.path)`.
+  const storedSharedKey = useCallback(
+    (key: string) =>
+      [...sharedPins.fields, ...Object.keys(sharedPins.filters)].find(
+        stored => normalizeJsonFacetKey(stored, jsonColumns ?? []) === key,
+      ) ?? key,
+    [sharedPins, jsonColumns],
+  );
+  const toggleSharedFieldPin = useCallback(
+    (key: string) => toggleStoredSharedFieldPin(storedSharedKey(key)),
+    [toggleStoredSharedFieldPin, storedSharedKey],
+  );
+  const isSharedFieldPinned = useCallback(
+    (key: string) => isStoredSharedFieldPinned(storedSharedKey(key)),
+    [isStoredSharedFieldPinned, storedSharedKey],
+  );
 
   useEffect(() => {
     const activeFields = Object.entries(filterState)
@@ -1361,7 +1387,6 @@ const DBSearchPageFiltersComponent = ({
       .map(([field]) => field);
     rememberFields(activeFields);
   }, [filterState, rememberFields, personalPinsLoaded]);
-  const { data: pinnedFiltersApiData } = usePinnedFiltersApi(sourceId ?? null);
   const [sharedFiltersVisiblePreference, setSharedFiltersVisible] =
     useLocalStorage('hdx-shared-filters-visible', true);
   const isSharedFiltersVisible =
@@ -1421,6 +1446,21 @@ const DBSearchPageFiltersComponent = ({
   }, [isLive, refreshLiveFacetRange]);
 
   const showRefreshButton = isLive && dateRange !== chartConfig.dateRange;
+
+  const [groupExpansion, setGroupExpansion] = useState<Record<string, boolean>>(
+    {},
+  );
+  const getGroupExpansion = useCallback(
+    (key: string): GroupExpansionMemory => {
+      const id = `${sourceId ?? ''}:${key}`;
+      return {
+        rememberedExpanded: groupExpansion[id],
+        onExpandedChange: expanded =>
+          setGroupExpansion(current => ({ ...current, [id]: expanded })),
+      };
+    },
+    [groupExpansion, sourceId],
+  );
 
   const [expandedFacetKeys, setExpandedFacetKeys] = useState<string[]>([]);
   const handleFacetExpand = useCallback((key: string) => {
@@ -1522,16 +1562,15 @@ const DBSearchPageFiltersComponent = ({
   // Build the set of team-pinned fields for the Shared Filters section,
   // so we can avoid duplicating them in the regular Filters list below.
   const sharedFilterKeys = useMemo(() => {
-    if (!isSharedFiltersVisible || !pinnedFiltersApiData?.team) {
+    if (!isSharedFiltersVisible) {
       return new Set<string>();
     }
-    const team = pinnedFiltersApiData.team;
     return new Set(
-      [...team.fields, ...Object.keys(team.filters)]
-        .filter(key => !sharedFields || sharedFields.includes(key))
-        .map(key => normalizeJsonFacetKey(key, jsonColumns ?? [])),
+      [...sharedPins.fields, ...Object.keys(sharedPins.filters)].map(key =>
+        normalizeJsonFacetKey(key, jsonColumns ?? []),
+      ),
     );
-  }, [isSharedFiltersVisible, pinnedFiltersApiData, jsonColumns, sharedFields]);
+  }, [isSharedFiltersVisible, sharedPins, jsonColumns]);
 
   // Build the facet list for the Shared Filters section.
   // For each team-pinned field: merge pinned values with dynamic facet values.
@@ -1544,7 +1583,7 @@ const DBSearchPageFiltersComponent = ({
 
     return Array.from(sharedFilterKeys).map(key => {
       const teamVals =
-        Object.entries(pinnedFiltersApiData?.team?.filters ?? {}).find(
+        Object.entries(sharedPins.filters).find(
           ([teamKey]) =>
             normalizeJsonFacetKey(teamKey, jsonColumns ?? []) === key,
         )?.[1] ?? [];
@@ -1568,7 +1607,7 @@ const DBSearchPageFiltersComponent = ({
   }, [
     sharedFilterKeys,
     normalizedFacetsWithPinnedValues,
-    pinnedFiltersApiData,
+    sharedPins,
     jsonColumns,
   ]);
 
@@ -1780,6 +1819,7 @@ const DBSearchPageFiltersComponent = ({
         return (
           <FilterGroup
             key={`${keyPrefix}${facet.key}`}
+            {...getGroupExpansion(`${keyPrefix}${facet.key}`)}
             summarySourceId={
               source?.kind === SourceKind.Log ? sourceId : undefined
             }
@@ -1851,6 +1891,10 @@ const DBSearchPageFiltersComponent = ({
           {grouped.map(group => (
             <NestedFilterGroup
               key={`${keyPrefix}${group.key}`}
+              {...getGroupExpansion(`${keyPrefix}${group.key}`)}
+              getChildExpansion={key =>
+                getGroupExpansion(`${keyPrefix}${group.key}/${key}`)
+              }
               data-testid={`${keyPrefix}nested-filter-group-${group.key}`}
               name={group.key}
               // sqlKey is the canonical (quoted/bracket) SQL form used wherever
@@ -1951,6 +1995,7 @@ const DBSearchPageFiltersComponent = ({
       displayedColumns,
       loadMoreFacetsForKey,
       handleFacetExpand,
+      getGroupExpansion,
       loadMoreLoadingKeys,
       showFilterCounts,
       showLogCounts,

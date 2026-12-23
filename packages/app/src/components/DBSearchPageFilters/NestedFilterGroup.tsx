@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useRef } from 'react';
 import { FilterState } from '@hyperdx/common-utils/dist/filters';
 import { Accordion, Group, Text, Tooltip, UnstyledButton } from '@mantine/core';
 import { useVirtualizer } from '@tanstack/react-virtual';
@@ -6,10 +6,11 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { FilterGroup } from '@/components/DBSearchPageFilters';
 
 import { FILTER_NAV_ATTRIBUTE } from './filterKeyboardNav';
+import { GroupExpansionMemory, useGroupExpansion } from './useGroupExpansion';
 
 import classes from '@styles/SearchPage.module.scss';
 
-type NestedFilterGroupProps = {
+type NestedFilterGroupProps = GroupExpansionMemory & {
   queryEnabled?: boolean;
   name: string;
   childFilters: {
@@ -45,6 +46,7 @@ type NestedFilterGroupProps = {
   loadMoreLoading: Record<string, boolean>;
   hasLoadedMore: Record<string, boolean>;
   isDefaultExpanded?: boolean;
+  getChildExpansion?: (key: string) => GroupExpansionMemory;
   'data-testid'?: string;
   chartConfig: any; // Using any to avoid importing ChartConfigWithDateRange
   isLive?: boolean;
@@ -81,6 +83,9 @@ export const NestedFilterGroup = ({
   loadMoreLoading,
   hasLoadedMore,
   isDefaultExpanded,
+  rememberedExpanded,
+  onExpandedChange,
+  getChildExpansion,
   'data-testid': dataTestId,
   chartConfig,
   isLive,
@@ -100,9 +105,11 @@ export const NestedFilterGroup = ({
   );
 
   const hasSelections = totalFiltersSize > 0;
-  const [isExpanded, setExpanded] = useState(
-    isDefaultExpanded ?? hasSelections,
-  );
+  const { isExpanded, setExpanded } = useGroupExpansion({
+    isDefaultExpanded: isDefaultExpanded ?? hasSelections,
+    rememberedExpanded,
+    onExpandedChange,
+  });
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
@@ -215,6 +222,7 @@ export const NestedFilterGroup = ({
                           }}
                         >
                           <FilterGroup
+                            {...getChildExpansion?.(child.key)}
                             summarySourceId={summarySourceId}
                             data-testid={`nested-filter-group-${child.key}`}
                             name={child.propertyPath}
