@@ -2116,6 +2116,46 @@ describe('renderChartConfig', () => {
       // cheaper to evaluate per-row than has() over an ALIAS items column.
       expect(sql).toContain("countIf(LogAttributes['service.name'] = 'api')");
     });
+
+    it('uses a source-configured items column on a view and keeps the map predicate', async () => {
+      // A view exposes the Map column but no items column or index.
+      mockMetadata.getColumns = jest.fn().mockResolvedValue([
+        {
+          name: 'LogAttributes',
+          type: 'Map(String, String)',
+          default_type: '',
+          default_expression: '',
+        },
+      ]);
+      mockMetadata.getSkipIndices = jest.fn().mockResolvedValue([]);
+      mockMetadata.getServerVersion = jest
+        .fn()
+        .mockResolvedValue([26, 8, 0, 0]);
+      mockMetadata.getMaterializedColumnsLookupTable = jest
+        .fn()
+        .mockResolvedValue(new Map());
+      const config = buildConfig("LogAttributes['service.name'] = 'api'");
+
+      const unset = parameterizedQueryToSql(
+        await renderChartConfig(config, mockMetadata, querySettings),
+      );
+      expect(unset).not.toContain('has(');
+
+      const sql = parameterizedQueryToSql(
+        await renderChartConfig(
+          {
+            ...config,
+            kvItemsColumn: 'LogAttributeItems',
+            kvItemsMapColumn: 'LogAttributes',
+          },
+          mockMetadata,
+          querySettings,
+        ),
+      );
+      expect(sql).toContain(
+        "(has(`LogAttributeItems`, concat('service.name', '=', 'api')) AND LogAttributes['service.name'] = 'api')",
+      );
+    });
   });
 
   describe('k8s semantic convention migrations', () => {

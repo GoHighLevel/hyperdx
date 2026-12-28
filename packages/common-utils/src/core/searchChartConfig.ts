@@ -171,6 +171,14 @@ export function buildSearchChartConfig(
     ...(isLogSource(source) && source.textPrefilterMapColumn != null
       ? { textPrefilterMapColumn: source.textPrefilterMapColumn }
       : {}),
+    ...(isLogSource(source) &&
+    source.kvItemsColumn != null &&
+    source.kvItemsMapColumn != null
+      ? {
+          kvItemsColumn: source.kvItemsColumn,
+          kvItemsMapColumn: source.kvItemsMapColumn,
+        }
+      : {}),
     ...(bodyExpression != null ? { bodyExpression } : {}),
     ...pickSampleWeightExpressionProps(source),
     ...(mergedFilters.length > 0 ? { filters: mergedFilters } : {}),

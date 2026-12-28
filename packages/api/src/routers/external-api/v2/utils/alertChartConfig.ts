@@ -143,6 +143,8 @@ export const KNOWN_LOSSY_CONFIG_KEYS: ReadonlySet<string> = new Set([
   'bodyExpression',
   'useTextIndexForImplicitColumn',
   'textPrefilterMapColumn',
+  'kvItemsColumn',
+  'kvItemsMapColumn',
   'metricTables',
 ]);
 

@@ -3545,3 +3545,78 @@ describe('CustomSchemaSQLSerializerV2 - KV items version gate', () => {
     expect(sql).toContain(HAS_FORM);
   });
 });
+
+describe('CustomSchemaSQLSerializerV2 - source-configured KV items column (view)', () => {
+  function buildSerializer() {
+    const metadata = getMetadata(
+      new ClickhouseClient({ host: 'http://localhost:8123' }),
+    );
+    // A view: the Map column is visible, but no items column or index is.
+    metadata.getColumn = jest
+      .fn()
+      .mockImplementation(async ({ column }) =>
+        column === 'LogAttributes'
+          ? { name: 'LogAttributes', type: 'Map(String, String)' }
+          : column === 'Body'
+            ? { name: 'Body', type: 'String' }
+            : undefined,
+      );
+    metadata.getMaterializedColumnsLookupTable = jest
+      .fn()
+      .mockImplementation(async () => new Map());
+    metadata.getColumns = jest.fn().mockImplementation(async () => [
+      {
+        name: 'LogAttributes',
+        type: 'Map(String, String)',
+        default_type: '',
+        default_expression: '',
+      },
+    ]);
+    metadata.getSkipIndices = jest.fn().mockImplementation(async () => []);
+    metadata.getSetting = jest.fn().mockImplementation(async () => '0');
+    metadata.getServerVersion = jest
+      .fn()
+      .mockImplementation(async () => [26, 8, 0, 0] as const);
+
+    return new CustomSchemaSQLSerializerV2({
+      metadata,
+      databaseName: 'default',
+      tableName: 'logs_view',
+      connectionId: 'test',
+      implicitColumnExpression: 'Body',
+      kvItemsOverride: {
+        columnName: 'LogAttributeItems',
+        mapColumn: 'LogAttributes',
+      },
+    });
+  }
+
+  it('emits has() AND the map predicate for exact equality', async () => {
+    const sql = await new SearchQueryBuilder(
+      'LogAttributes.error.message:"Failed to fetch"',
+      buildSerializer(),
+    ).build();
+    expect(sql).toBe(
+      "(((has(`LogAttributeItems`, concat('error.message', '=', 'Failed to fetch')) AND `LogAttributes`['error.message'] = 'Failed to fetch')))",
+    );
+  });
+
+  it('negates the combined predicate', async () => {
+    const sql = await new SearchQueryBuilder(
+      '-LogAttributes.error.message:"Failed to fetch"',
+      buildSerializer(),
+    ).build();
+    expect(sql).toBe(
+      "((NOT (has(`LogAttributeItems`, concat('error.message', '=', 'Failed to fetch')) AND `LogAttributes`['error.message'] = 'Failed to fetch')))",
+    );
+  });
+
+  it('keeps the plain map comparison for an empty value', async () => {
+    const sql = await new SearchQueryBuilder(
+      'LogAttributes.error.message:""',
+      buildSerializer(),
+    ).build();
+    expect(sql).not.toContain('has(');
+    expect(sql).toContain("['error.message']");
+  });
+});

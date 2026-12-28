@@ -672,7 +672,17 @@ export abstract class SQLSerializer implements Serializer {
         kvItemsExpression.separator,
         term,
       ]);
-      if (term === '') {
+      if (kvItemsExpression.keepMapPredicate) {
+        if (term !== '') {
+          const mapExpr = SqlString.format(`??[?] = ?`, [
+            kvItemsExpression.mapColumn,
+            kvItemsExpression.mapKey,
+            term,
+          ]);
+          return `(${isNegatedField ? 'NOT ' : ''}(${hasExpr} AND ${mapExpr}))`;
+        }
+        // Empty term: fall through to the plain map comparison below.
+      } else if (term === '') {
         const notContains = SqlString.format(`NOT mapContains(??, ?)`, [
           kvItemsExpression.mapColumn,
           kvItemsExpression.mapKey,
@@ -680,8 +690,9 @@ export abstract class SQLSerializer implements Serializer {
         return isNegatedField
           ? `(NOT ${hasExpr} AND ${SqlString.format(`mapContains(??, ?)`, [kvItemsExpression.mapColumn, kvItemsExpression.mapKey])})`
           : `(${hasExpr} OR ${notContains})`;
+      } else {
+        return `(${isNegatedField ? 'NOT ' : ''}${hasExpr})`;
       }
-      return `(${isNegatedField ? 'NOT ' : ''}${hasExpr})`;
     }
 
     const expressionPostfix =
@@ -1019,6 +1030,7 @@ export type CustomSchemaConfig = {
    * metadata; otherwise, it forces the chosen behavior.
    */
   useTextIndexForImplicitColumn?: UseTextIndex;
+  kvItemsOverride?: KvItemsOverride;
 };
 
 function renderArrayFieldExpression({
@@ -1123,6 +1135,19 @@ export type KvIndexInfo = {
    * calls combined with `OR`.
    */
   useHasAny: boolean;
+  mapColumn: string;
+  /**
+   * Set when the items column was named by the source rather than discovered
+   * from table metadata (e.g. a view over several tables). Keep the original
+   * map predicate next to has(): tables without the items index still prune
+   * with their map bloom indexes, and the result stays exact.
+   */
+  keepMapPredicate?: boolean;
+};
+
+/** Source-configured KV items column, for tables whose indexes metadata can't see (views). */
+export type KvItemsOverride = {
+  columnName: string;
   mapColumn: string;
 };
 export type KeyIndexInfo = {
@@ -1482,13 +1507,33 @@ export async function buildTextIndexInfoLookup({
   databaseName,
   tableName,
   connectionId,
+  kvItemsOverride,
 }: {
   metadata: Metadata;
   databaseName: string;
   tableName: string;
   connectionId: string;
+  kvItemsOverride?: KvItemsOverride;
 }): Promise<TextIndexInfoLookup> {
   const lookup: TextIndexInfoLookup = new Map();
+  if (kvItemsOverride) {
+    const serverVersion = await metadata
+      .getServerVersion({ connectionId })
+      .catch(() => undefined);
+    lookup.set(kvItemsOverride.mapColumn, {
+      kv: {
+        columnName: kvItemsOverride.columnName,
+        indexName: 'source',
+        separator: '=',
+        useHasAny:
+          serverVersion != null &&
+          isClickHouseVersionAtLeast(serverVersion, [26, 5, 0, 0]),
+        mapColumn: kvItemsOverride.mapColumn,
+        keepMapPredicate: true,
+      },
+    });
+    return lookup;
+  }
   try {
     const [serverVersion, columns, skipIndices, isCloud] = await Promise.all([
       metadata.getServerVersion({ connectionId }),
@@ -1531,6 +1576,7 @@ export class CustomSchemaSQLSerializerV2 extends SQLSerializer {
   private skipIndicesPromise?: Promise<SkipIndexMetadata[]>;
   private enableTextIndexPromise?: Promise<boolean>;
   private textIndexInfoLookupPromise?: Promise<TextIndexInfoLookup>;
+  private kvItemsOverride?: KvItemsOverride;
 
   constructor({
     metadata,
@@ -1540,9 +1586,11 @@ export class CustomSchemaSQLSerializerV2 extends SQLSerializer {
     implicitColumnExpression,
     bodyExpression,
     useTextIndexForImplicitColumn,
+    kvItemsOverride,
   }: { metadata: Metadata } & CustomSchemaConfig) {
     super();
     this.metadata = metadata;
+    this.kvItemsOverride = kvItemsOverride;
     this.databaseName = databaseName;
     this.tableName = tableName;
     this.implicitColumnExpression = implicitColumnExpression;
@@ -1609,6 +1657,7 @@ export class CustomSchemaSQLSerializerV2 extends SQLSerializer {
       databaseName: this.databaseName,
       tableName: this.tableName,
       connectionId: this.connectionId,
+      kvItemsOverride: this.kvItemsOverride,
     });
   }
 
