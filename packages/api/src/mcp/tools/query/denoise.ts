@@ -14,6 +14,7 @@ import { DisplayType } from '@hyperdx/common-utils/dist/types';
 import { ClickhouseClient } from '@/clickhouse';
 import { getConnectionById } from '@/controllers/connection';
 import { getSource } from '@/controllers/sources';
+import logger from '@/utils/logger';
 
 import { resolveBodyExpression } from './helpers';
 
@@ -55,6 +56,7 @@ export async function denoiseSearchResults(
   options?: {
     where?: string;
     whereLanguage?: 'lucene' | 'sql';
+    abortSignal?: AbortSignal;
   },
 ): Promise<DenoiseResult> {
   if (rows.length === 0) {
@@ -85,7 +87,28 @@ export async function denoiseSearchResults(
     host: connection.host,
     username: connection.username,
     password: connection.password,
+    requestTimeout: 32_000,
+    isolateMetadataRequests: true,
   });
+  const signal = AbortSignal.any([
+    AbortSignal.timeout(32_000),
+    ...(options?.abortSignal ? [options.abortSignal] : []),
+  ]);
+  let closing: Promise<void> | undefined;
+  const closeClient = () => {
+    closing ??= clickhouseClient.close().catch(err => {
+      logger.warn({ err }, 'Unable to close denoise ClickHouse client');
+    });
+  };
+  let rejectAbort: (reason: unknown) => void;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    rejectAbort = reject;
+  });
+  const cancel = () => {
+    rejectAbort(signal.reason);
+    closeClient();
+  };
+  signal.addEventListener('abort', cancel, { once: true });
   const metadata = getMetadata(clickhouseClient);
 
   const tsExpr = getFirstTimestampValueExpression(
@@ -146,23 +169,37 @@ export async function denoiseSearchResults(
     ReturnType<typeof clickhouseClient.queryChartConfig>
   >;
   try {
-    [sampleResult, countResult] = await Promise.all([
-      clickhouseClient.queryChartConfig({
-        config: sampleConfig,
-        metadata,
-        querySettings: source.querySettings,
-        opts: { clickhouse_settings: { max_execution_time: 30 } },
-      }),
-      clickhouseClient.queryChartConfig({
-        config: countConfig,
-        metadata,
-        querySettings: source.querySettings,
-        opts: { clickhouse_settings: { max_execution_time: 30 } },
-      }),
+    signal.throwIfAborted();
+    [sampleResult, countResult] = await Promise.race([
+      Promise.all([
+        clickhouseClient.queryChartConfig({
+          config: sampleConfig,
+          metadata,
+          querySettings: source.querySettings,
+          opts: {
+            clickhouse_settings: { max_execution_time: 30 },
+            abort_signal: signal,
+          },
+        }),
+        clickhouseClient.queryChartConfig({
+          config: countConfig,
+          metadata,
+          querySettings: source.querySettings,
+          opts: {
+            clickhouse_settings: { max_execution_time: 30 },
+            abort_signal: signal,
+          },
+        }),
+      ]),
+      aborted,
     ]);
+    signal.throwIfAborted();
   } catch {
     // If sampling fails, return rows unmodified rather than failing the search
     return { rows, removedPatterns: [], skipped: 'sampling_failed' };
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    closeClient();
   }
 
   const sampleRows = sampleResult.data;

@@ -82,7 +82,7 @@ const NEAREST_SERIES_MAX_DISTANCE_PX = 30;
 // tooltip's Popover `offset` so both land in the same spot.
 const TOOLTIP_POINT_OFFSET_PX = 12;
 
-const Y_AXIS_WIDTH = 40;
+export const Y_AXIS_WIDTH = 40;
 const SINGLE_POINT_BAR_RIGHT_PADDING = 10;
 const SINGLE_POINT_BAR_WIDTH_RATIO = 0.8;
 // Top margin (px) reserved above the plot for annotation labels ("Alert"/"OK"),
@@ -100,6 +100,51 @@ type TooltipPayload = {
   strokeDasharray?: string;
   opacity?: number;
 };
+
+export type SeriesStatistics = {
+  min: number;
+  max: number;
+  last: number;
+};
+
+/**
+ * Summarize every visible time-series using finite samples only. ClickHouse
+ * may return numeric values as strings, so accept those while rejecting blank
+ * strings and non-numeric values. Rows are already ordered by time; updating
+ * `last` as we scan therefore preserves the latest finite sample.
+ */
+export function calculateSeriesStatistics(
+  graphResults: Record<string, unknown>[],
+  series: Pick<LineData, 'dataKey'>[],
+): Map<string, SeriesStatistics> {
+  const statistics = new Map<string, SeriesStatistics>();
+
+  for (const row of graphResults) {
+    for (const { dataKey } of series) {
+      const rawValue = row[dataKey];
+      if (
+        rawValue == null ||
+        (typeof rawValue === 'string' && rawValue.trim() === '')
+      ) {
+        continue;
+      }
+
+      const value = typeof rawValue === 'number' ? rawValue : Number(rawValue);
+      if (!Number.isFinite(value)) {
+        continue;
+      }
+
+      const current = statistics.get(dataKey);
+      statistics.set(dataKey, {
+        min: current == null ? value : Math.min(current.min, value),
+        max: current == null ? value : Math.max(current.max, value),
+        last: value,
+      });
+    }
+  }
+
+  return statistics;
+}
 
 export const TooltipItem = memo(
   ({
@@ -295,12 +340,16 @@ const HDXLineChartTooltip = withErrorBoundary(
 
 function ExpandableLegendItem({
   entry,
+  statistics,
+  numberFormat,
   expanded,
   isSelected,
   isDisabled,
   onToggle,
 }: {
   entry: any;
+  statistics?: SeriesStatistics;
+  numberFormat?: NumberFormat;
   expanded?: boolean;
   isSelected?: boolean;
   isDisabled?: boolean;
@@ -349,6 +398,13 @@ function ExpandableLegendItem({
       {isExpanded || isSelected
         ? entry.value
         : truncateMiddle(`${entry.value}`, 35)}
+      {statistics != null && (
+        <span className={styles.legendStatistics}>
+          Min {formatNumber(statistics.min, numberFormat)} · Max{' '}
+          {formatNumber(statistics.max, numberFormat)} · Last{' '}
+          {formatNumber(statistics.last, numberFormat)}
+        </span>
+      )}
     </span>
   );
 }
@@ -361,11 +417,22 @@ const LegendRenderer = memo<{
   }[];
   lineDataMap: { [key: string]: LineData };
   allLineData?: LineData[];
+  graphResults: Record<string, unknown>[];
+  fallbackNumberFormat?: NumberFormat;
+  numberFormatByKey: Map<string, NumberFormat>;
   selectedSeries?: Set<string>;
   onToggleSeries?: (seriesName: string, isShiftKey?: boolean) => void;
 }>(props => {
-  const { payload, lineDataMap, allLineData, selectedSeries, onToggleSeries } =
-    props;
+  const {
+    payload,
+    lineDataMap,
+    allLineData,
+    graphResults,
+    fallbackNumberFormat,
+    numberFormatByKey,
+    selectedSeries,
+    onToggleSeries,
+  } = props;
 
   const hasSelection = hasSeriesSelection(selectedSeries);
 
@@ -408,6 +475,15 @@ const LegendRenderer = memo<{
 
   const shownItems = sortedLegendItems.slice(0, MAX_LEGEND_ITEMS);
   const restItems = sortedLegendItems.slice(MAX_LEGEND_ITEMS);
+  const statisticsByKey = useMemo(
+    () => calculateSeriesStatistics(graphResults, allLineData ?? []),
+    [allLineData, graphResults],
+  );
+
+  const getNumberFormat = (dataKey: string) => {
+    const valueColumnName = lineDataMap[dataKey]?.valueColumnName ?? dataKey;
+    return numberFormatByKey.get(valueColumnName) ?? fallbackNumberFormat;
+  };
 
   return (
     <div className={styles.legend}>
@@ -418,6 +494,8 @@ const LegendRenderer = memo<{
           <ExpandableLegendItem
             key={`item-${index}`}
             entry={entry}
+            statistics={statisticsByKey.get(entry.dataKey)}
+            numberFormat={getNumberFormat(entry.dataKey)}
             isSelected={isSelected}
             isDisabled={isDisabled}
             onToggle={isShiftKey => onToggleSeries?.(entry.value, isShiftKey)}
@@ -440,6 +518,8 @@ const LegendRenderer = memo<{
                   <ExpandableLegendItem
                     key={`item-${index}`}
                     entry={entry}
+                    statistics={statisticsByKey.get(entry.dataKey)}
+                    numberFormat={getNumberFormat(entry.dataKey)}
                     isSelected={isSelected}
                     isDisabled={isDisabled}
                     onToggle={isShiftKey =>
@@ -876,6 +956,7 @@ export const MemoChart = memo(function MemoChart({
   granularity,
   dateRangeEndInclusive = true,
   fitYAxisToData = false,
+  showDatesOnAxis = false,
 }: {
   graphResults: any[];
   setIsClickActive: (v: ActiveClickPayload | undefined) => void;
@@ -917,6 +998,8 @@ export const MemoChart = memo(function MemoChart({
    * (with padding) instead of zero.
    **/
   fitYAxisToData?: boolean;
+  /** Put the date on every tick, for ranges where times alone repeat. */
+  showDatesOnAxis?: boolean;
 }) {
   const _id = useId();
   const id = _id.replace(/:/g, '');
@@ -1193,10 +1276,10 @@ export const MemoChart = memo(function MemoChart({
   const xTickFormatter = useCallback(
     (value: number, index: number) => {
       return formatTime(value * 1000, {
-        format: index === 0 ? 'normal' : 'time',
+        format: showDatesOnAxis ? 'short' : index === 0 ? 'normal' : 'time',
       });
     },
-    [formatTime],
+    [formatTime, showDatesOnAxis],
   );
 
   const tickFormatter = useCallback(
@@ -1699,6 +1782,9 @@ export const MemoChart = memo(function MemoChart({
                 <LegendRenderer
                   lineDataMap={lineDataMap}
                   allLineData={lineData}
+                  graphResults={graphResults}
+                  fallbackNumberFormat={fallbackNumberFormat}
+                  numberFormatByKey={tooltipNumberFormatsByKey}
                   selectedSeries={selectedSeriesNames || new Set()}
                   onToggleSeries={onToggleSeries}
                 />

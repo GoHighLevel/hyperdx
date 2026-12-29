@@ -9,7 +9,7 @@ import {
   isTraceSource,
   TSource,
 } from '@hyperdx/common-utils/dist/types';
-import { Alert, Anchor, Button, Code, Modal, Stack, Text } from '@mantine/core';
+import { Alert, Anchor, Button, Modal, Stack, Text } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { IconAlertTriangle } from '@tabler/icons-react';
 
@@ -18,6 +18,7 @@ import { useTableMetadata } from '@/hooks/useMetadata';
 import { useBrandDisplayName } from '@/theme/ThemeProvider';
 
 import { TableSourceForm } from './Sources/SourceForm';
+import BoundedTextPreview from './BoundedTextPreview';
 import { SQLPreview } from './ChartSQLPreview';
 
 const SelectStar = () => (
@@ -51,11 +52,12 @@ function KnownColumnsListHint({
   ) : (
     <>
       To show every field for this row, {brand} loads the full row with a{' '}
-      <SelectStar /> query. This failed because a column declared by the parent
-      (distributed) table is missing from at least one target table. To fix
-      this, set a <b>Known Columns List</b> on this source, specifying a list of
-      columns that every target table has. When set, {brand} will select those
-      columns instead of <SelectStar />.
+      <SelectStar /> query. One possible cause is a column declared by the
+      parent (distributed) table being missing from a target table. Check the
+      error below before changing source settings. If a target column is
+      missing, set a <b>Known Columns List</b> on this source, specifying a list
+      of columns that every target table has. When set, {brand} will select
+      those columns instead of <SelectStar />.
     </>
   );
 
@@ -107,16 +109,7 @@ export function DBRowSidePanelErrorState({
         <Text size="sm" mt={10}>
           Error Message:
         </Text>
-        <Code
-          flex={1}
-          block
-          style={{
-            whiteSpace: 'pre-wrap',
-            maxWidth: '100%',
-          }}
-        >
-          {error.message}
-        </Code>
+        <BoundedTextPreview text={error.message} />
         {error instanceof ClickHouseQueryError && (
           <>
             <Text size="sm" ta="center">

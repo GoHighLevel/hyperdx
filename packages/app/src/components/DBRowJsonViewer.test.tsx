@@ -1,6 +1,12 @@
 import React from 'react';
 import { fireEvent, screen, within } from '@testing-library/react';
 
+import { usePermissions } from '@/usePermissions';
+
+jest.mock('@/usePermissions', () => ({
+  usePermissions: jest.fn(() => ({ canManageShared: true })),
+}));
+
 import { buildJSONExtractQuery, DBRowJsonViewer } from './DBRowJsonViewer';
 import { RowSidePanelContext } from './DBRowSidePanel';
 
@@ -23,11 +29,13 @@ describe('DBRowJsonViewer', () => {
   const mockGenerateSearchUrl = jest.fn();
   const mockOnPropertyAddClick = jest.fn();
   const mockToggleColumn = jest.fn();
+  const mockAddSummaryField = jest.fn();
 
   const defaultContext = {
     generateSearchUrl: mockGenerateSearchUrl,
     onPropertyAddClick: mockOnPropertyAddClick,
     toggleColumn: mockToggleColumn,
+    onAddSummaryField: mockAddSummaryField,
     displayedColumns: [],
     generateChartUrl: jest.fn(),
   };
@@ -57,6 +65,7 @@ describe('DBRowJsonViewer', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.mocked(usePermissions).mockReturnValue({ canManageShared: true });
     mockFormatTime.mockImplementation((time, { format } = {}) => {
       const date = time instanceof Date ? time : new Date(time);
       if (format === 'withMs') {
@@ -67,19 +76,42 @@ describe('DBRowJsonViewer', () => {
   });
 
   // Helper to render component
-  const renderComponent = (data: any) => {
-    return renderWithMantine(
+  const renderComponent = (data: any, expand = true) => {
+    const result = renderWithMantine(
       <RowSidePanelContext value={defaultContext}>
         <DBRowJsonViewer data={data} />
       </RowSidePanelContext>,
     );
+    // Existing action tests inspect nested fields; expand them as a user would.
+    if (expand) {
+      let collapsed;
+      while (
+        (collapsed = result.container.querySelector(
+          '[data-testid="json-viewer-line"][aria-expanded="false"]',
+        ))
+      ) {
+        fireEvent.click(collapsed);
+      }
+    }
+    return result;
   };
+
+  it('starts column-value JSON collapsed without a saved expansion preference', () => {
+    renderComponent(logData, false);
+    expect(screen.queryByText('field1')).not.toBeInTheDocument();
+    expect(
+      screen
+        .getByText('LogAttributes')
+        .closest('[data-testid="json-viewer-line"]'),
+    ).toHaveAttribute('aria-expanded', 'false');
+  });
 
   // Line action buttons are now icon-only; locate them by their `title`
   // tooltip. Maps the friendly action name to a unique title substring.
   const ACTION_TITLE: Record<string, string> = {
     Search: 'search for this value only',
-    'Add to Filters': 'add to filters',
+    'Add to Filters': 'filter by this field',
+    'Exclude from Filters': 'exclude from filters',
     Column: 'column to results table',
     'Copy Object': 'copy object',
     'Copy Value': 'copy value',
@@ -100,6 +132,15 @@ describe('DBRowJsonViewer', () => {
     fireEvent.click(button);
   };
 
+  it('lets a developer add a scalar field to summary without filtering it', () => {
+    jest.mocked(usePermissions).mockReturnValue({ canManageShared: false });
+    renderComponent(logData);
+    clickLineButton('field1', 'Add field to summary');
+    expect(mockAddSummaryField).toHaveBeenCalledWith("LogAttributes['field1']");
+    expect(mockOnPropertyAddClick).not.toHaveBeenCalled();
+    expect(mockToggleColumn).not.toHaveBeenCalled();
+  });
+
   // Helper to expand a field and click a button on a nested field
   const expandAndClickButton = (
     parentField: string,
@@ -109,7 +150,7 @@ describe('DBRowJsonViewer', () => {
     const parentLine = screen
       .getByText(parentField)
       .closest('.line')! as HTMLElement;
-    fireEvent.click(parentLine);
+    if (!screen.queryByText(childField)) fireEvent.click(parentLine);
 
     const childLine = screen
       .getByText(childField)
@@ -127,6 +168,28 @@ describe('DBRowJsonViewer', () => {
       where: "LogAttributes['field1'] = 'value1'",
       whereLanguage: 'sql',
     });
+  });
+
+  it('keeps developer column edits hidden while allowing a JSON field to filter logs', () => {
+    jest.mocked(usePermissions).mockReturnValue({ canManageShared: false });
+    renderComponent(logData);
+    expect(
+      screen.queryByTitle(/column to results table/i),
+    ).not.toBeInTheDocument();
+    clickLineButton('field1', 'Add to Filters');
+    expect(mockOnPropertyAddClick).toHaveBeenCalled();
+    expect(mockToggleColumn).not.toHaveBeenCalled();
+  });
+
+  it('keeps developer column edits hidden while allowing a JSON field to filter logs', () => {
+    jest.mocked(usePermissions).mockReturnValue({ canManageShared: false });
+    renderComponent(logData);
+    expect(
+      screen.queryByTitle(/column to results table/i),
+    ).not.toBeInTheDocument();
+    clickLineButton('field1', 'Add to Filters');
+    expect(mockOnPropertyAddClick).toHaveBeenCalled();
+    expect(mockToggleColumn).not.toHaveBeenCalled();
   });
 
   it('formats span attributes correctly', () => {
@@ -164,6 +227,17 @@ describe('DBRowJsonViewer', () => {
     );
   });
 
+  it('excludes filters with correct path formatting', () => {
+    renderComponent(logData);
+    clickLineButton('field1', 'Exclude from Filters');
+
+    expect(mockOnPropertyAddClick).toHaveBeenCalledWith(
+      "LogAttributes['field1']",
+      'value1',
+      'exclude',
+    );
+  });
+
   // HDX-4427: "Add to Filters" on a value inside parsed JSON from a String
   // column must hand searchFilters the JSONExtract* expression, which is what
   // gets serialized into the WHERE clause. Body here is a String column holding
@@ -171,11 +245,23 @@ describe('DBRowJsonViewer', () => {
   it('adds a JSONExtractString filter for a value inside a parsed-JSON string column', () => {
     renderComponent({ Body: JSON.stringify({ 'app.user.currency': 'USD' }) });
 
-    expandAndClickButton('Body', 'app.user.currency', 'Add to Filters');
+    clickLineButton('currency', 'Add to Filters');
 
     expect(mockOnPropertyAddClick).toHaveBeenCalledWith(
       "JSONExtractString(Body, 'app.user.currency')",
       'USD',
+    );
+  });
+
+  it('excludes a JSONExtractString filter for a value inside parsed JSON', () => {
+    renderComponent({ Body: JSON.stringify({ 'app.user.currency': 'USD' }) });
+
+    clickLineButton('currency', 'Exclude from Filters');
+
+    expect(mockOnPropertyAddClick).toHaveBeenCalledWith(
+      "JSONExtractString(Body, 'app.user.currency')",
+      'USD',
+      'exclude',
     );
   });
 

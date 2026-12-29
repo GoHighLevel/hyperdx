@@ -13,16 +13,24 @@ jest.mock('@hyperdx/browser', () => ({
   default: { addAction: (...args: unknown[]) => mockAddAction(...args) },
 }));
 
+const mockEstimateRefetch = jest.fn();
+const mockExplainOptions = jest.fn();
+
 let mockExplainData: unknown[] | undefined = undefined;
 let mockExplainIsLoading = false;
 let mockExplainError: Error | null = null;
 
 jest.mock('@/hooks/useExplainQuery', () => ({
-  useExplainQuery: () => ({
-    data: mockExplainData,
-    isLoading: mockExplainIsLoading,
-    error: mockExplainError,
-  }),
+  useExplainQuery: (_config: unknown, options: unknown) => {
+    mockExplainOptions(options);
+    return {
+      data: mockExplainData,
+      isLoading: mockExplainIsLoading,
+      isFetching: mockExplainIsLoading,
+      error: mockExplainError,
+      refetch: mockEstimateRefetch,
+    };
+  },
 }));
 
 // Capture the last rendered config so we can assert on it without fighting portals
@@ -305,9 +313,117 @@ const baseConfig = {
 
 describe('SearchNumRows', () => {
   beforeEach(() => {
+    jest.clearAllMocks();
     mockExplainData = undefined;
     mockExplainIsLoading = false;
     mockExplainError = null;
+  });
+
+  it('keeps automatic estimates disabled on mount and while opening generated SQL', async () => {
+    renderWithMantine(
+      <SearchNumRows
+        config={baseConfig}
+        enabled
+        searchElapsedMs={123}
+        isSearching={false}
+      />,
+    );
+    expect(mockExplainOptions).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        enabled: false,
+        refetchOnWindowFocus: false,
+        refetchOnReconnect: false,
+        placeholderData: undefined,
+      }),
+    );
+    expect(mockEstimateRefetch).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: /show generated sql/i }),
+      );
+    });
+    expect(screen.getByTestId('chart-sql-preview')).toBeInTheDocument();
+    expect(mockEstimateRefetch).not.toHaveBeenCalled();
+  });
+
+  it('requests an estimate only from its explicit action and does not repeat it on reopening SQL', async () => {
+    renderWithMantine(
+      <SearchNumRows
+        config={baseConfig}
+        enabled
+        searchElapsedMs={123}
+        isSearching={false}
+      />,
+    );
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: /show generated sql/i }),
+      );
+    });
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: /estimate scanned rows/i }),
+      );
+    });
+    expect(mockEstimateRefetch).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'close' }));
+    });
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: /show generated sql/i }),
+      );
+    });
+    expect(mockEstimateRefetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the action recoverable after an estimate failure', async () => {
+    mockExplainError = new Error('estimate failed');
+    renderWithMantine(
+      <SearchNumRows
+        config={baseConfig}
+        enabled
+        searchElapsedMs={123}
+        isSearching={false}
+      />,
+    );
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: /show generated sql/i }),
+      );
+    });
+    expect(screen.getByText('Estimate unavailable')).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: /estimate scanned rows/i }),
+      );
+    });
+    expect(mockEstimateRefetch).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('chart-sql-preview')).toBeInTheDocument();
+    expect(screen.getByText(/Elapsed Time:/)).toBeInTheDocument();
+  });
+
+  it('prevents another estimate while one is running', async () => {
+    mockExplainIsLoading = true;
+    renderWithMantine(
+      <SearchNumRows
+        config={baseConfig}
+        enabled
+        searchElapsedMs={null}
+        isSearching={false}
+      />,
+    );
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: /show generated sql/i }),
+      );
+    });
+    const button = screen.getByRole('button', {
+      name: /estimate scanned rows/i,
+    });
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    expect(mockEstimateRefetch).not.toHaveBeenCalled();
   });
 
   it('renders nothing when enabled=false', () => {

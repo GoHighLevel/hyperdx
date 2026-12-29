@@ -7,7 +7,7 @@
 # - Mongo
 # - Otel Collector (otelcol)
 
-ARG NODE_VERSION=22.22
+ARG NODE_VERSION=22.24.0
 ARG CLICKHOUSE_VERSION=26.5
 ARG OTEL_COLLECTOR_VERSION=0.155.0
 ARG OTEL_COLLECTOR_CORE_VERSION=1.61.0
@@ -42,7 +42,7 @@ RUN go mod download
 COPY packages/otel-collector/ ./
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /migrate ./cmd/migrate
 
-FROM node:${NODE_VERSION}-alpine AS node_base
+FROM gcr.io/highlevel-staging/node:22-alpine-hardened@sha256:c7de9756ba358623637a71424587ce5ecbf7b52322e23a6a4d1afd390e967654 AS node_base
 
 WORKDIR /app
 
@@ -51,16 +51,20 @@ COPY .yarnrc.yml yarn.lock package.json nx.json .prettierrc .prettierignore ./ts
 # Only copy package.json for workspace resolution during yarn install;
 # full source is copied in the build stages that need it.
 COPY ./packages/common-utils/package.json ./packages/common-utils/package.json
+COPY ./packages/cli/package.json ./packages/cli/package.json
+COPY ./packages/hdx-eval/package.json ./packages/hdx-eval/package.json
+COPY ./packages/otel-collector/package.json ./packages/otel-collector/package.json
 COPY ./packages/api/jest.config.js ./packages/api/tsconfig.json ./packages/api/tsconfig.build.json ./packages/api/package.json ./packages/api/
 COPY ./packages/app/jest.config.js ./packages/app/tsconfig.json ./packages/app/tsconfig.build.json ./packages/app/package.json ./packages/app/next.config.mjs ./packages/app/mdx.d.ts ./packages/app/css.d.ts ./packages/app/eslint.config.mjs ./packages/app/
 
 # Check https://github.com/nodejs/docker-node/tree/b4117f9333da4138b03a546ec926ef50a31506c3#nodealpine to understand why libc6-compat might be needed.
-RUN apk add --no-cache libc6-compat
+RUN apk add --no-cache libc6-compat && \
+    if ! command -v yarn >/dev/null 2>&1; then ln -s /app/.yarn/releases/yarn-4.13.0.cjs /usr/local/bin/yarn; fi
 
 # Use BuildKit cache mount to persist Yarn download cache across builds,
 # so unchanged packages aren't re-downloaded even when yarn.lock changes.
 RUN --mount=type=cache,target=/root/.yarn/berry/cache,id=yarn-cache \
-    yarn install --mode=skip-build && yarn cache clean
+    yarn install --immutable --mode=skip-build && yarn cache clean
 
 
 ## common-utils builder ############################################################################
@@ -104,7 +108,7 @@ RUN --mount=type=cache,target=/root/.yarn/berry/cache,id=yarn-cache \
 
 
 # prod ############################################################################################
-FROM node:${NODE_VERSION}-alpine AS prod
+FROM gcr.io/highlevel-staging/node:22-alpine-hardened@sha256:c7de9756ba358623637a71424587ce5ecbf7b52322e23a6a4d1afd390e967654 AS prod
 
 LABEL org.opencontainers.image.vendor="HyperDX" \
       org.opencontainers.image.title="HyperDX Production" \

@@ -7,6 +7,14 @@
 import { mergePinnedData } from '@/searchFilters';
 
 describe('mergePinnedData', () => {
+  it('keeps every shared field an admin saved', () => {
+    const team = {
+      fields: ['container_name'],
+      filters: { namespace_name: ['billing'] },
+    };
+    expect(mergePinnedData(team, null)).toEqual(team);
+  });
+
   it('returns empty fields and filters when both are null', () => {
     const result = mergePinnedData(null, null);
     expect(result.fields).toEqual([]);

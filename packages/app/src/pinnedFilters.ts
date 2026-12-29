@@ -1,9 +1,11 @@
 import type { PinnedFiltersValue } from '@hyperdx/common-utils/dist/types';
+import { notifications } from '@mantine/notifications';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { hdxServer } from './api';
 import { IS_LOCAL_MODE } from './config';
 import { localPinnedFilters } from './localStore';
+import { useSearchView } from './SearchViewContext';
 
 type PinnedFiltersApiResponse = {
   team: { id: string; fields: string[]; filters: PinnedFiltersValue } | null;
@@ -29,11 +31,19 @@ async function fetchPinnedFilters(
 }
 
 export function usePinnedFiltersApi(sourceId: string | null) {
-  return useQuery({
+  const view = useSearchView();
+  const scoped = view?.sourceId === sourceId;
+  const query = useQuery({
     queryKey: pinnedFiltersQueryKey(sourceId),
     queryFn: () => fetchPinnedFilters(sourceId!),
-    enabled: !!sourceId,
+    enabled: !!sourceId && !scoped,
   });
+  return scoped && view?.sharedPins
+    ? {
+        ...query,
+        data: { team: { id: 'dashboard', ...view.sharedPins } },
+      }
+    : query;
 }
 
 type UpdatePinnedFiltersInput = {
@@ -43,10 +53,17 @@ type UpdatePinnedFiltersInput = {
 };
 
 export function useUpdatePinnedFilters() {
+  const view = useSearchView();
   const queryClient = useQueryClient();
 
   return useMutation({
+    // One save at a time, so an older list cannot overwrite a newer one.
+    scope: { id: 'pinned-filters' },
     mutationFn: (data: UpdatePinnedFiltersInput) => {
+      if (view?.sourceId === data.source) {
+        view.setSharedPins({ fields: data.fields, filters: data.filters });
+        return Promise.resolve();
+      }
       if (IS_LOCAL_MODE) {
         const stored = localPinnedFilters.getAll();
         const existing = stored.find(s => s.source === data.source);
@@ -66,9 +83,16 @@ export function useUpdatePinnedFilters() {
         json: data,
       }).json();
     },
-    onSuccess: (_data, variables) => {
+    // Awaited, so callers keep their pending list until the saved one arrives.
+    onSuccess: (_data, variables) =>
       queryClient.invalidateQueries({
         queryKey: pinnedFiltersQueryKey(variables.source),
+      }),
+    onError: () => {
+      notifications.show({
+        color: 'red',
+        title: 'Shared filters not saved',
+        message: 'Your change was not saved. Try again.',
       });
     },
   });

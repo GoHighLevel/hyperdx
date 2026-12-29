@@ -451,4 +451,41 @@ describe('rewriteSqlFilterWithKvItems', () => {
       );
     });
   });
+
+  describe('keepMapPredicate (source-configured items column)', () => {
+    const lookup: TextIndexInfoLookup = new Map([
+      [
+        'json_payload',
+        {
+          kv: {
+            columnName: 'json_payload_items',
+            indexName: 'source',
+            separator: '=',
+            useHasAny: true,
+            mapColumn: 'json_payload',
+            keepMapPredicate: true,
+          },
+        },
+      ],
+    ]);
+
+    it('keeps the map equality next to has()', () => {
+      expect(
+        rewriteSqlFilterWithKvItems("json_payload['req.id'] = 'abc'", lookup),
+      ).toBe(
+        "(has(`json_payload_items`, concat('req.id', '=', 'abc')) AND json_payload['req.id'] = 'abc')",
+      );
+    });
+
+    it('keeps the map IN list next to hasAny()', () => {
+      expect(
+        rewriteSqlFilterWithKvItems(
+          "json_payload['src'] IN ('a', 'b')",
+          lookup,
+        ),
+      ).toBe(
+        "(hasAny(`json_payload_items`, array(concat('src', '=', 'a'), concat('src', '=', 'b'))) AND json_payload['src'] IN ('a', 'b'))",
+      );
+    });
+  });
 });

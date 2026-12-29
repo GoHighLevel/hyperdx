@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { format } from '@hyperdx/common-utils/dist/sqlFormatter';
 import { ChartConfigWithOptDateRange } from '@hyperdx/common-utils/dist/types';
 import { Paper, Text, useMantineColorScheme } from '@mantine/core';
@@ -7,6 +8,8 @@ import CodeMirror, { EditorView } from '@uiw/react-codemirror';
 import PreviewCopyButton from '@/components/PreviewCopyButton';
 import { useRenderedSqlChartConfig } from '@/hooks/useChartConfig';
 import { clickhouseSql } from '@/utils/codeMirror';
+
+import BoundedTextPreview, { getTextPreview } from './BoundedTextPreview';
 
 function tryFormat(data?: string) {
   try {
@@ -32,8 +35,23 @@ export function SQLPreview({
   copyButtonSize?: 'xs' | 'md';
   enableLineWrapping?: boolean;
 }) {
-  const displayed = formatData ? tryFormat(data) : data;
+  const oversized = useMemo(() => getTextPreview(data ?? '').truncated, [data]);
+  const displayed = useMemo(
+    () => (oversized ? undefined : formatData ? tryFormat(data) : data),
+    [data, formatData, oversized],
+  );
   const { colorScheme } = useMantineColorScheme();
+
+  if (oversized) {
+    return (
+      <BoundedTextPreview
+        text={data ?? ''}
+        label="SQL preview"
+        enableCopy={enableCopy}
+        copyButtonSize={copyButtonSize}
+      />
+    );
+  }
 
   return (
     <div className="position-relative">

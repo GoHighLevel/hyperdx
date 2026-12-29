@@ -35,6 +35,8 @@ export function FilterSettingsPanel({
   onSharedFiltersVisibilityChange,
   showFilterCounts,
   onShowFilterCountsChange,
+  showLogCounts,
+  onShowLogCountsChange,
   hasPersonalPins,
   onResetPersonalPins,
   hasSharedPins,
@@ -46,12 +48,14 @@ export function FilterSettingsPanel({
   onSharedFiltersVisibilityChange: (visible: boolean) => void;
   showFilterCounts: boolean;
   onShowFilterCountsChange: (show: boolean) => void;
+  showLogCounts: boolean;
+  onShowLogCountsChange: (show: boolean) => void;
   hasPersonalPins: boolean;
   onResetPersonalPins: VoidFunction;
   hasSharedPins: boolean;
   onResetSharedFilters: VoidFunction;
   showAllValues: boolean;
-  onShowAllValuesChange: (show: boolean) => void;
+  onShowAllValuesChange?: (show: boolean) => void;
 }) {
   const showResetSection = hasPersonalPins || hasSharedPins;
 
@@ -92,31 +96,41 @@ export function FilterSettingsPanel({
           }
         />
         <Checkbox
-          label="Show Filter Counts"
+          label="Show value/selection totals"
           labelPosition="left"
           size="xs"
           styles={{ labelWrapper: { width: '100%' } }}
           checked={showFilterCounts}
           onChange={e => onShowFilterCountsChange(e.currentTarget.checked)}
         />
-        <Tooltip
-          label="Show all known values instead of only values matching the current query"
-          multiline
-          w={220}
-          position="bottom"
-          withArrow
-          fz="xxs"
-          color="gray"
-        >
-          <Checkbox
-            label="Show All Values"
-            labelPosition="left"
-            size="xs"
-            styles={{ labelWrapper: { width: '100%' } }}
-            checked={showAllValues}
-            onChange={e => onShowAllValuesChange(e.currentTarget.checked)}
-          />
-        </Tooltip>
+        <Checkbox
+          label="Show matching log counts"
+          labelPosition="left"
+          size="xs"
+          styles={{ labelWrapper: { width: '100%' } }}
+          checked={showLogCounts}
+          onChange={e => onShowLogCountsChange(e.currentTarget.checked)}
+        />
+        {onShowAllValuesChange && (
+          <Tooltip
+            label="Show all known values instead of only values matching the current query"
+            multiline
+            w={220}
+            position="bottom"
+            withArrow
+            fz="xxs"
+            color="gray"
+          >
+            <Checkbox
+              label="Show All Values"
+              labelPosition="left"
+              size="xs"
+              styles={{ labelWrapper: { width: '100%' } }}
+              checked={showAllValues}
+              onChange={e => onShowAllValuesChange(e.currentTarget.checked)}
+            />
+          </Tooltip>
+        )}
         {showResetSection && (
           <>
             <Divider />

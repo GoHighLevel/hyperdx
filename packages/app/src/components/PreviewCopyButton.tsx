@@ -10,9 +10,11 @@ import { IconCheck, IconCopy } from '@tabler/icons-react';
 export default function PreviewCopyButton({
   text = '',
   size = 'md',
+  onCopy,
 }: {
   text?: string;
   size?: 'xs' | 'md';
+  onCopy?: (success: boolean) => void;
 }) {
   const [copied, setCopied] = useState(false);
 
@@ -20,7 +22,13 @@ export default function PreviewCopyButton({
   const buttonSize = size === 'xs' ? 'compact-xs' : 'sm';
 
   return (
-    <CopyToClipboard text={text ?? ''} onCopy={() => setCopied(true)}>
+    <CopyToClipboard
+      text={text ?? ''}
+      onCopy={(_text, success) => {
+        setCopied(success);
+        onCopy?.(success);
+      }}
+    >
       <Button
         variant={copied ? 'light' : 'default'}
         size={buttonSize}

@@ -1,0 +1,2 @@
+# Manual operational SQL must never enter the image build context.
+operations/clickhouse/one-off/

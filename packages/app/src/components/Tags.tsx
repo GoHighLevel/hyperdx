@@ -13,6 +13,7 @@ import {
 import { IconSearch, IconTags } from '@tabler/icons-react';
 
 import api from '@/api';
+import { usePermissions } from '@/usePermissions';
 
 import styles from './Tags.module.scss';
 
@@ -22,12 +23,15 @@ export const Tags = React.memo(
     onChange,
     allowCreate,
     children,
+    canEdit,
   }: {
     values: string[];
     onChange: (value: string[]) => void;
     allowCreate?: boolean;
     children?: React.ReactNode;
+    canEdit?: boolean;
   }) => {
+    const { canManageShared } = usePermissions();
     const {
       data: prefetchedOptionsData,
       isLoading,
@@ -84,6 +88,7 @@ export const Tags = React.memo(
 
     return (
       <Popover
+        disabled={allowCreate && !(canEdit ?? canManageShared)}
         withinPortal
         width={240}
         keepMounted={false}

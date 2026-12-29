@@ -2,7 +2,13 @@ import {
   ALERT_COUNT_DEFAULT_SELECT,
   buildSearchChartConfig,
 } from '@/core/searchChartConfig';
-import { DisplayType, Filter, SourceKind, TSource } from '@/types';
+import {
+  DisplayType,
+  Filter,
+  SourceKind,
+  SourceSchema,
+  TSource,
+} from '@/types';
 
 // Factory helpers keep tests focused on the behavior under test rather than
 // the full source shape. We cast to TSource because most per-kind fields are
@@ -45,6 +51,27 @@ const makeMetricSource = (overrides: Record<string, unknown> = {}): TSource =>
   }) as unknown as TSource;
 
 describe('buildSearchChartConfig', () => {
+  describe('textPrefilterMapColumn', () => {
+    it('passes the opt-in through for logs', () => {
+      const source = SourceSchema.parse(
+        makeLogSource({ textPrefilterMapColumn: 'json_payload' }),
+      );
+      expect(
+        buildSearchChartConfig(source, { where: '' }).textPrefilterMapColumn,
+      ).toBe('json_payload');
+    });
+
+    it.each([
+      makeLogSource(),
+      makeTraceSource({ textPrefilterMapColumn: 'attrs' }),
+      makeMetricSource({ textPrefilterMapColumn: 'attrs' }),
+    ])('omits it for unset logs and other source kinds', source => {
+      expect(buildSearchChartConfig(source, { where: '' })).not.toHaveProperty(
+        'textPrefilterMapColumn',
+      );
+    });
+  });
+
   describe('tableFilterExpression', () => {
     it('prepends tableFilterExpression as a SQL filter on Log sources', () => {
       const source = makeLogSource({

@@ -7,6 +7,7 @@ import express from 'express';
 import { AI_API_KEY, ANTHROPIC_API_KEY, USAGE_STATS_ENABLED } from '@/config';
 import { getTeam } from '@/controllers/team';
 import { rotateUserAccessKey } from '@/controllers/user';
+import { getUserRole } from '@/middleware/permissions';
 import { Api404Error } from '@/utils/errors';
 import { sendJson } from '@/utils/serialization';
 
@@ -32,13 +33,15 @@ router.get('/', async (req, res: express.Response<MeApiResponse>, next) => {
       throw new Api404Error(`Team not found for user ${id}`);
     }
 
+    const role = await getUserRole(req.user);
     return sendJson(res, {
+      role,
       accessKey,
       createdAt,
       email,
       id,
       name,
-      team,
+      team: role === 'admin' ? team : { ...team.toJSON(), apiKey: '' },
       usageStatsEnabled: USAGE_STATS_ENABLED,
       aiAssistantEnabled: !!(AI_API_KEY || ANTHROPIC_API_KEY),
     });

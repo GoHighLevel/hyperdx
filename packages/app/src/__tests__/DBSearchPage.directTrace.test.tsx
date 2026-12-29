@@ -3,6 +3,7 @@ import { SourceKind } from '@hyperdx/common-utils/dist/types';
 import { MantineProvider } from '@mantine/core';
 import { act, render, screen, waitFor } from '@testing-library/react';
 
+import type { Dashboard } from '@/dashboard';
 import { DBSearchPage } from '@/DBSearchPage';
 
 const mockRouterPush = jest.fn();
@@ -14,12 +15,17 @@ const mockOnSearch = jest.fn();
 const mockOnTimeRangeSelect = jest.fn();
 
 let mockDirectTraceId: string | null = null;
+let latestCountProps: Record<string, unknown> | null = null;
+let latestHistogramProps: Record<string, unknown> | null = null;
+let mockCountFailure = false;
+let mockRangeHours = 1;
 let mockSearchedConfig: Record<string, any> = {};
 let mockSources: any[] = [];
 // When true, useSources() reports the list as still loading, so tests can
 // exercise what the page does before and after the source list arrives.
 let mockSourcesLoading = false;
 let latestDirectTracePanelProps: Record<string, any> | null = null;
+let latestRowTableProps: Record<string, any> | null = null;
 
 jest.mock('@/layout', () => ({
   withAppNav: (component: unknown) => component,
@@ -48,6 +54,8 @@ jest.mock('next/link', () => ({
   }) => <a href={href}>{children}</a>,
 }));
 
+jest.mock('@/components/LogShare', () => ({ ShareLogButton: () => null }));
+
 jest.mock('nuqs', () => ({
   parseAsBoolean: {
     withDefault: () => 'parseAsBoolean',
@@ -58,6 +66,7 @@ jest.mock('nuqs', () => ({
   parseAsString: 'parseAsString',
   parseAsStringEnum: () => ({
     withDefault: () => 'parseAsStringEnum',
+    withOptions: () => 'parseAsStringEnum',
   }),
   useQueryState: (key: string) => {
     switch (key) {
@@ -67,13 +76,27 @@ jest.mock('nuqs', () => ({
         return ['results', mockSetAnalysisMode];
       case 'isLive':
         return [true, mockSetIsLive];
+      case 'liveInterval':
+        return [900_000, jest.fn()];
       case 'denoise':
         return [false, jest.fn()];
       default:
         return [null, jest.fn()];
     }
   },
-  useQueryStates: () => [mockSearchedConfig, mockSetSearchedConfig],
+  useQueryStates: () => {
+    const React = jest.requireActual('react');
+    const [, rerender] = React.useReducer((value: number) => value + 1, 0);
+    const setConfig = React.useCallback((change: Record<string, unknown>) => {
+      mockSetSearchedConfig(change);
+      const next = { ...mockSearchedConfig, ...change };
+      if (JSON.stringify(next) !== JSON.stringify(mockSearchedConfig)) {
+        mockSearchedConfig = next;
+        rerender();
+      }
+    }, []);
+    return [mockSearchedConfig, setConfig];
+  },
 }));
 
 jest.mock('@/source', () => ({
@@ -98,7 +121,9 @@ jest.mock('@/timeQuery', () => ({
     isReady: true,
     searchedTimeRange: [
       new Date('2024-04-01T00:00:00.000Z'),
-      new Date('2024-04-02T00:00:00.000Z'),
+      new Date(
+        Date.parse('2024-04-01T00:00:00.000Z') + mockRangeHours * 3600000,
+      ),
     ],
     onSearch: mockOnSearch,
     onTimeRangeSelect: mockOnTimeRangeSelect,
@@ -110,6 +135,23 @@ jest.mock('@/savedSearch', () => ({
   useDeleteSavedSearch: () => ({ mutate: jest.fn() }),
   useSavedSearch: () => ({ data: undefined }),
   useUpdateSavedSearch: () => ({ mutate: jest.fn() }),
+}));
+
+// Dashboard permissions/export are unrelated network boundaries for these
+// source-resolution and trace-navigation fixtures.
+jest.mock('@/dashboardFolders', () => ({
+  useCanEditDashboard: () => true,
+}));
+jest.mock('@/dashboard', () => ({
+  ...jest.requireActual('@/dashboard'),
+  useUpdateDashboard: () => ({ mutate: jest.fn(), mutateAsync: jest.fn() }),
+  useDeleteDashboard: () => ({ mutate: jest.fn(), mutateAsync: jest.fn() }),
+}));
+jest.mock('@/hooks/useSearchDashboardExport', () => ({
+  useSearchDashboardExport: () => ({
+    exportView: jest.fn(),
+    saveView: jest.fn(),
+  }),
 }));
 
 jest.mock('@/searchFilters', () => ({
@@ -170,11 +212,15 @@ jest.mock('@/components/DBSearchPageFilters', () => ({
 }));
 
 jest.mock('@/components/DBTimeChart', () => ({
-  DBTimeChart: () => <div />,
+  DBTimeChart: (props: Record<string, unknown>) => {
+    latestHistogramProps = props;
+    return <div />;
+  },
 }));
 
 jest.mock('@/components/ActiveFilterPills', () => ({
-  ActiveFilterPills: () => <div />,
+  ActiveFilterPills: ({ fields }: { fields?: ReadonlyMap<string, string> }) =>
+    fields ? <button type="button">Add filter</button> : null,
 }));
 jest.mock('@/components/ContactSupportText', () => ({
   ContactSupportText: () => <div />,
@@ -192,7 +238,17 @@ jest.mock('@/components/SearchInput/SearchWhereInput', () => ({
   getStoredLanguage: () => 'lucene',
 }));
 jest.mock('@/components/SearchPageActionBar', () => () => <div />);
-jest.mock('@/components/SearchTotalCountChart', () => () => <div />);
+jest.mock(
+  '@/components/SearchTotalCountChart',
+  () => (props: Record<string, unknown>) => {
+    latestCountProps = props;
+    return mockCountFailure && props.enabled ? (
+      <div role="alert">Count failed</div>
+    ) : (
+      <div />
+    );
+  },
+);
 jest.mock('@/components/Sources/SourceForm', () => ({
   TableSourceForm: () => <div />,
 }));
@@ -211,7 +267,13 @@ jest.mock('@/components/TimePicker', () => ({
 jest.mock('../components/ChartSQLPreview', () => ({
   SQLPreview: () => <div />,
 }));
-jest.mock('../components/DBSqlRowTableWithSidebar', () => () => <div />);
+jest.mock(
+  '../components/DBSqlRowTableWithSidebar',
+  () => (props: Record<string, unknown>) => {
+    latestRowTableProps = props;
+    return <div data-testid="independent-row-results" />;
+  },
+);
 jest.mock('../components/PatternTable', () => () => <div />);
 jest.mock('../components/Search/DBSearchHeatmapChart', () => ({
   DBSearchHeatmapChart: () => <div />,
@@ -262,7 +324,11 @@ jest.mock('@tanstack/react-query', () => ({
 describe('DBSearchPage direct trace flow', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockRangeHours = 1;
+    latestCountProps = null;
+    latestHistogramProps = null;
     latestDirectTracePanelProps = null;
+    latestRowTableProps = null;
     mockSourcesLoading = false;
     mockDirectTraceId = 'trace-123';
     mockSearchedConfig = {
@@ -297,6 +363,131 @@ describe('DBSearchPage direct trace flow', () => {
         connection: 'conn',
       },
     ];
+  });
+
+  it.each([6, 7])('handles a %i-hour log dashboard', async rangeHours => {
+    mockDirectTraceId = null;
+    mockRangeHours = rangeHours;
+    mockSearchedConfig = { ...mockSearchedConfig, source: 'log-source' };
+    const dashboard: Dashboard = {
+      id: 'developer-view',
+      name: 'Developer View',
+      tags: [],
+      tiles: [],
+      searchView: {
+        version: 1,
+        search: {
+          source: 'log-source',
+          where: '',
+          whereLanguage: 'lucene',
+          select: '',
+          orderBy: '',
+          filters: [],
+        },
+        time: {
+          from: 1,
+          to: 1 + rangeHours * 60 * 60 * 1000,
+          isLive: false,
+          liveInterval: 300000,
+          refreshFrequency: 10000,
+        },
+        analysisMode: 'results',
+        denoise: false,
+        preferences: {},
+        userPreferences: {
+          isUTC: true,
+          timeFormat: '24h',
+          logFontSize: 12,
+          font: 'Inter',
+        },
+        sharedPins: { fields: [], filters: {} },
+        personalPins: { fields: [], filters: {} },
+      },
+    };
+    window.history.pushState({}, '', '/dashboards/developer-view');
+    await act(async () =>
+      renderWithMantine(<DBSearchPage dashboard={dashboard} />),
+    );
+    expect(
+      screen.getByRole('button', { name: 'Add filter' }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('independent-row-results')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Load chart' })).toBeNull();
+    await waitFor(() => expect(latestHistogramProps?.enabled).toBe(true));
+    expect(latestCountProps?.enabled).toBe(true);
+    const budget = rangeHours === 7 ? expect.any(Number) : undefined;
+    expect(latestHistogramProps?.chunkTimeBudgetMs).toEqual(budget);
+    expect(latestCountProps?.chunkTimeBudgetMs).toEqual(budget);
+  });
+
+  it('shows the incident guide to log-search users without a query action', async () => {
+    mockDirectTraceId = null;
+    mockSearchedConfig = { ...mockSearchedConfig, source: 'log-source' };
+    window.history.pushState({}, '', '/search?source=log-source');
+    await act(async () => renderWithMantine(<DBSearchPage />));
+    expect(
+      screen.getByRole('button', { name: 'Quick incident guide' }),
+    ).toHaveAttribute('type', 'button');
+  });
+
+  it('does not show the HTTP incident guide for a trace source', async () => {
+    mockDirectTraceId = null;
+    mockSearchedConfig = { ...mockSearchedConfig, source: 'trace-source' };
+    window.history.pushState({}, '', '/search?source=trace-source');
+    await act(async () => renderWithMantine(<DBSearchPage />));
+    expect(
+      screen.queryByRole('button', { name: 'Quick incident guide' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('starts a long log histogram within a budget and shares it with the count', async () => {
+    mockDirectTraceId = null;
+    mockRangeHours = 7;
+    mockSearchedConfig = { ...mockSearchedConfig, source: 'log-source' };
+    window.history.pushState({}, '', '/search?source=log-source');
+    renderWithMantine(<DBSearchPage />);
+
+    expect(await screen.findByTestId('independent-row-results')).toBeVisible();
+    await waitFor(() => expect(latestHistogramProps?.enabled).toBe(true));
+    expect(latestCountProps?.enabled).toBe(true);
+    expect(latestHistogramProps?.chunkTimeBudgetMs).toEqual(expect.any(Number));
+    expect(latestCountProps?.chunkTimeBudgetMs).toBe(
+      latestHistogramProps?.chunkTimeBudgetMs,
+    );
+    expect(latestCountProps?.queryKeyPrefix).toBe(
+      latestHistogramProps?.queryKeyPrefix,
+    );
+    expect(latestCountProps?.config).toBe(latestHistogramProps?.config);
+  });
+
+  it('starts the first log page and histogram together and leaves results mounted when counts fail', async () => {
+    mockDirectTraceId = null;
+    mockSearchedConfig = { ...mockSearchedConfig, source: 'log-source' };
+    window.history.pushState({}, '', '/search?source=log-source');
+    mockCountFailure = true;
+    const view = renderWithMantine(<DBSearchPage />);
+    await waitFor(() =>
+      expect(latestRowTableProps?.onInitialResultsReady).toEqual(
+        expect.any(Function),
+      ),
+    );
+    expect(latestRowTableProps?.enabled).toBe(true);
+    await waitFor(() => expect(latestCountProps?.enabled).toBe(true));
+    expect(latestHistogramProps?.enabled).toBe(true);
+    expect(screen.getByRole('alert')).toHaveTextContent('Count failed');
+    expect(screen.getByTestId('independent-row-results')).toBeInTheDocument();
+    mockSearchedConfig = {
+      ...mockSearchedConfig,
+      where: 'deployment_name:other',
+    };
+    view.rerender(
+      <MantineProvider>
+        <DBSearchPage />
+      </MantineProvider>,
+    );
+    await waitFor(() => expect(latestCountProps?.enabled).toBe(true));
+    expect(screen.getByTestId('independent-row-results')).toBeInTheDocument();
+    mockCountFailure = false;
   });
 
   it('opens the direct trace panel with no selected source when none is provided', async () => {
@@ -339,17 +530,17 @@ describe('DBSearchPage direct trace flow', () => {
     });
   });
 
-  it('applies the default 14-day range only when from/to are absent', () => {
+  it('applies the default 14-day range only when from/to are absent', async () => {
     window.history.pushState({}, '', '/search?traceId=trace-123');
 
-    renderWithMantine(<DBSearchPage />);
+    await act(async () => renderWithMantine(<DBSearchPage />));
 
     expect(mockOnTimeRangeSelect).toHaveBeenCalled();
 
     jest.clearAllMocks();
     window.history.pushState({}, '', '/search?traceId=trace-123&from=1&to=2');
 
-    renderWithMantine(<DBSearchPage />);
+    await act(async () => renderWithMantine(<DBSearchPage />));
 
     expect(mockOnTimeRangeSelect).not.toHaveBeenCalled();
   });
@@ -363,7 +554,7 @@ describe('DBSearchPage direct trace flow', () => {
       expect(screen.getByTestId('direct-trace-panel')).toBeInTheDocument();
     });
 
-    screen.getByText('select-trace-source').click();
+    act(() => screen.getByText('select-trace-source').click());
 
     expect(mockSetSearchedConfig).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -384,7 +575,7 @@ describe('DBSearchPage direct trace flow', () => {
       expect(screen.getByTestId('direct-trace-panel')).toBeInTheDocument();
     });
 
-    screen.getByText('close-trace').click();
+    act(() => screen.getByText('close-trace').click());
 
     expect(mockSetDirectTraceId).toHaveBeenCalledWith(null);
   });
@@ -525,12 +716,10 @@ describe('DBSearchPage direct trace flow', () => {
     );
   });
 
-  it('submits on a saved search route without discarding the config the link carried', async () => {
+  it('retains a saved-search link configuration with its explicit newest-first order', async () => {
     // On `/search/<savedSearchId>` the source is written to the URL by the
     // saved-search effect, so the form catches up to it on a cold load. The
-    // submit still has to run — that is how a freshly loaded page pushes its
-    // defaults into the search config — but it must not clear `select`, which a
-    // bookmarked or refreshed link may carry (e.g. an unsaved tweak).
+    // Order handling must preserve the bookmarked SELECT, source and DESC.
     mockDirectTraceId = null;
     mockSourcesLoading = true;
     mockSearchedConfig = {
@@ -549,17 +738,83 @@ describe('DBSearchPage direct trace flow', () => {
 
     await renderThroughSourceLoad();
 
-    expect(mockSetSearchedConfig).toHaveBeenCalledWith(
+    expect(mockSearchedConfig).toEqual(
       expect.objectContaining({
         source: 'log-source',
         select: 'Timestamp, Body, lower(Body) as body_lower',
         orderBy: 'Timestamp DESC',
       }),
     );
+    expect(latestRowTableProps).toEqual(
+      expect.objectContaining({
+        sourceId: 'log-source',
+        enabled: true,
+        config: expect.objectContaining({
+          orderBy: 'Timestamp DESC',
+          select: 'Timestamp, Body, lower(Body) as body_lower',
+        }),
+      }),
+    );
     // Nothing may land that empties them.
     for (const [config] of mockSetSearchedConfig.mock.calls) {
       expect(config).not.toMatchObject({ select: '' });
       expect(config).not.toMatchObject({ orderBy: '' });
+    }
+  });
+
+  it('does not render a top refresh-interval dropdown in live log search', async () => {
+    mockDirectTraceId = null;
+    mockSearchedConfig = { ...mockSearchedConfig, source: 'log-source' };
+    window.history.pushState({}, '', '/search?source=log-source');
+    await act(async () => renderWithMantine(<DBSearchPage />));
+    // Source and time controls are fixture boundaries; the real page previously
+    // added its own Mantine Select here when Live was enabled.
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+  });
+
+  it('does not advance ascending chronological logs on a background refresh timer', async () => {
+    jest.useFakeTimers();
+    try {
+      mockDirectTraceId = null;
+      mockSearchedConfig = {
+        ...mockSearchedConfig,
+        source: 'log-source',
+        orderBy: 'Timestamp ASC',
+      };
+      window.history.pushState({}, '', '/search?source=log-source');
+      await act(async () => renderWithMantine(<DBSearchPage />));
+      mockOnTimeRangeSelect.mockClear();
+      await act(async () => {
+        jest.advanceTimersByTime(60000);
+      });
+      expect(mockOnTimeRangeSelect).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('refreshes the time range for newest-first live logs', async () => {
+    jest.useFakeTimers();
+    try {
+      mockDirectTraceId = null;
+      mockSearchedConfig = {
+        ...mockSearchedConfig,
+        source: 'log-source',
+        orderBy: 'Timestamp DESC',
+      };
+      window.history.pushState(
+        {},
+        '',
+        '/search?source=log-source&orderBy=Timestamp%20DESC',
+      );
+      await act(async () => renderWithMantine(<DBSearchPage />));
+      mockOnTimeRangeSelect.mockClear();
+      await act(async () => {
+        jest.advanceTimersByTime(10000);
+      });
+      expect(mockOnTimeRangeSelect).toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
     }
   });
 });

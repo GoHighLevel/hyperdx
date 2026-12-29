@@ -33,9 +33,6 @@ test.describe('Custom Time Range', { tag: '@custom-time-range' }, () => {
     await searchPage.goto();
     await expect(searchPage.form).toBeVisible();
     await searchPage.timePicker.open();
-    // Search page defaults to live/relative mode; switch to absolute so the
-    // Range inputs become editable.
-    await searchPage.timePicker.disableRelativeTime();
     // Guard against prior tests leaving the mode atom on "Around a time".
     await searchPage.timePicker.selectRangeMode();
   });
@@ -59,11 +56,11 @@ test.describe('Custom Time Range', { tag: '@custom-time-range' }, () => {
 
       // The main picker input re-formats the range via date-fns, so the
       // literal YYYY-MM-DD HH:mm:ss string won't appear. Instead, assert
-      // the typed HH:mm:ss components are present and the range is NOT
+      // the typed times are present and the range is NOT
       // collapsed to two midnights (the old broken behavior).
       const inputValue = await searchPage.timePicker.input.inputValue();
-      expect(inputValue).toContain('14:37:42');
-      expect(inputValue).toContain('15:09:11');
+      expect(inputValue).toContain('2:37:42 PM');
+      expect(inputValue).toContain('3:09:11 PM');
     });
 
     await test.step('URL reflects an absolute range', async () => {

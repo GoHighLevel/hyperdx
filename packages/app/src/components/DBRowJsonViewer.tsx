@@ -3,6 +3,7 @@ import router from 'next/router';
 import { useAtom, useAtomValue } from 'jotai';
 import { atomWithStorage } from 'jotai/utils';
 import get from 'lodash/get';
+import SqlString from 'sqlstring';
 import {
   Box,
   Button,
@@ -20,6 +21,7 @@ import {
   IconCheck,
   IconCopy,
   IconFilter,
+  IconFilterX,
   IconMinus,
   IconPlus,
   IconSearch,
@@ -33,6 +35,8 @@ import HyperJson, {
   LineAction,
 } from '@/components/HyperJson';
 import { useFormatTime } from '@/useFormatTime';
+import { usePermissions } from '@/usePermissions';
+import { useUserPreferences } from '@/useUserPreferences';
 import { mergePath } from '@/utils';
 import {
   CLIPBOARD_ERROR_MESSAGE,
@@ -63,7 +67,7 @@ export function buildJSONExtractQuery(
   // numeric-looking Map sub-key renders as `Map['1']` instead of the array
   // `Map[2]`. See HDX-4369.
   const baseColumn = mergePath(parsedJsonRootPath, jsonColumns, mapColumns);
-  const jsonPathArgs = nestedPath.map(p => `'${p}'`).join(', ');
+  const jsonPathArgs = nestedPath.map(p => SqlString.escape(p)).join(', ');
   return `${jsonExtractFn}(${baseColumn}, ${jsonPathArgs})`;
 }
 
@@ -137,7 +141,7 @@ type ViewerOptions = {
 const VIEWER_OPTIONS_KEY = 'hdx_json_viewer_options';
 
 const DEFAULT_VIEWER_OPTIONS: ViewerOptions = {
-  normallyExpanded: true,
+  normallyExpanded: false,
   whiteSpace: 'pre-wrap',
   tabulate: true,
   filterBlanks: false,
@@ -354,12 +358,17 @@ export function DBRowJsonViewer({
   mapColumns?: string[];
 }) {
   const formatTime = useFormatTime();
+  const { canManageShared } = usePermissions();
+  const {
+    userPreferences: { logFontSize = 10 },
+  } = useUserPreferences();
   const {
     onPropertyAddClick,
     generateSearchUrl,
     generateChartUrl,
     displayedColumns,
     toggleColumn,
+    onAddSummaryField,
   } = use(RowSidePanelContext);
 
   const [filter, setFilter] = useState<string>('');
@@ -426,56 +435,63 @@ export function DBRowJsonViewer({
         fieldPath != 'Timestamp' &&
         fieldPath != 'TimestampTime'
       ) {
+        const getFilterFieldPath = () => {
+          if (isInParsedJson && parsedJsonRootPath) {
+            const jsonExtractFn: JSONExtractFn =
+              typeof value === 'number'
+                ? 'JSONExtractFloat'
+                : typeof value === 'boolean'
+                  ? 'JSONExtractBool'
+                  : 'JSONExtractString';
+            const jsonQuery = buildJSONExtractQuery(
+              keyPath,
+              parsedJsonRootPath,
+              jsonColumns,
+              jsonExtractFn,
+              mapColumns,
+            );
+            if (jsonQuery) return jsonQuery;
+          }
+          return isJsonColumn ? `toString(${fieldPath})` : fieldPath;
+        };
+        const filterValue = (filterFieldPath: string) =>
+          (filterFieldPath.startsWith('toString(') || typeof value !== 'boolean'
+            ? String(value)
+            : value) as string;
+        const addFilter = (action?: 'exclude') => {
+          const filterFieldPath = getFilterFieldPath();
+          if (action === 'exclude') {
+            onPropertyAddClick(
+              filterFieldPath,
+              filterValue(filterFieldPath),
+              'exclude',
+            );
+          } else {
+            onPropertyAddClick(filterFieldPath, filterValue(filterFieldPath));
+          }
+          notifications.show({
+            color: 'green',
+            message:
+              action === 'exclude'
+                ? `Excluded "${fieldPath} = ${String(value)}" from filters`
+                : `Added "${fieldPath} = ${String(value)}" to filters`,
+          });
+        };
+
         actions.push({
           key: 'add-to-search',
           label: <IconFilter size={14} />,
-          title: 'Add to Filters',
+          title: 'Filter by this field',
           onClick: () => {
-            let filterFieldPath = fieldPath;
-
-            // Handle parsed JSON from string columns using JSONExtractString
-            if (isInParsedJson && parsedJsonRootPath) {
-              let jsonExtractFn: JSONExtractFn = 'JSONExtractString';
-
-              if (typeof value === 'number') {
-                jsonExtractFn = 'JSONExtractFloat';
-              } else if (typeof value === 'boolean') {
-                jsonExtractFn = 'JSONExtractBool';
-              }
-
-              const jsonQuery = buildJSONExtractQuery(
-                keyPath,
-                parsedJsonRootPath,
-                jsonColumns,
-                jsonExtractFn,
-                mapColumns,
-              );
-              if (jsonQuery) {
-                filterFieldPath = jsonQuery;
-              } else {
-                // We're at the root of the parsed JSON, treat as string
-                filterFieldPath = isJsonColumn
-                  ? `toString(${fieldPath})`
-                  : fieldPath;
-              }
-            } else {
-              // Regular JSON column or non-JSON field
-              filterFieldPath = isJsonColumn
-                ? `toString(${fieldPath})`
-                : fieldPath;
-            }
-
-            onPropertyAddClick(
-              filterFieldPath,
-              (filterFieldPath.startsWith('toString(') ||
-              typeof value !== 'boolean'
-                ? String(value)
-                : value) as string,
-            );
-            notifications.show({
-              color: 'green',
-              message: `Added "${fieldPath} = ${String(value)}" to filters`,
-            });
+            addFilter();
+          },
+        });
+        actions.push({
+          key: 'exclude-from-search',
+          label: <IconFilterX size={14} />,
+          title: 'Exclude from Filters',
+          onClick: () => {
+            addFilter('exclude');
           },
         });
       }
@@ -566,8 +582,27 @@ export function DBRowJsonViewer({
         });
       }
 
+      if (onAddSummaryField && value != null && typeof value !== 'object') {
+        const summaryPath =
+          isInParsedJson && parsedJsonRootPath
+            ? (buildJSONExtractQuery(
+                keyPath,
+                parsedJsonRootPath,
+                jsonColumns,
+                'JSONExtractString',
+                mapColumns,
+              ) ?? fieldPath)
+            : fieldPath;
+        actions.push({
+          key: 'add-summary-field',
+          label: <IconPlus size={14} />,
+          title: 'Add field to summary',
+          onClick: () => onAddSummaryField(summaryPath),
+        });
+      }
+
       // Toggle column action (non-object values)
-      if (toggleColumn && typeof value !== 'object') {
+      if (canManageShared && toggleColumn && typeof value !== 'object') {
         let columnFieldPath = fieldPath;
 
         // Handle parsed JSON from string columns using JSONExtractString
@@ -671,15 +706,20 @@ export function DBRowJsonViewer({
       generateChartUrl,
       generateSearchUrl,
       onPropertyAddClick,
+      onAddSummaryField,
       rowData,
       toggleColumn,
+      canManageShared,
       jsonColumns,
       mapColumns,
     ],
   );
 
   return (
-    <div className="flex-grow-1 overflow-auto">
+    <div
+      className="flex-grow-1 overflow-auto"
+      style={{ '--log-font-size': `${logFontSize}px` } as React.CSSProperties}
+    >
       <Box py="xs">
         <Group gap="xs">
           <Input
@@ -709,6 +749,9 @@ export function DBRowJsonViewer({
             getLineActions={getLineActions}
             formatLeafValue={formatLeafValue}
             {...jsonOptions}
+            normallyExpanded={!!debouncedFilter || jsonOptions.normallyExpanded}
+            groupDottedKeys
+            expandJsonStrings
           />
         ) : (
           <Text>No data</Text>

@@ -142,6 +142,9 @@ export const KNOWN_LOSSY_CONFIG_KEYS: ReadonlySet<string> = new Set([
   'eventTableSelect',
   'bodyExpression',
   'useTextIndexForImplicitColumn',
+  'textPrefilterMapColumn',
+  'kvItemsColumn',
+  'kvItemsMapColumn',
   'metricTables',
 ]);
 

@@ -7,6 +7,7 @@ import type {
   AlertEvaluationsApiResponse,
   AlertHistoryRangeApiResponse,
   AlertsApiResponse,
+  DeveloperUI,
   InstallationApiResponse,
   MeApiResponse,
   PresetDashboard,
@@ -19,6 +20,7 @@ import type {
   TeamMembersApiResponse,
   TeamTagsApiResponse,
   UpdateClickHouseSettingsApiResponse,
+  UserRole,
   WebhookCreateApiResponse,
   WebhooksApiResponse,
   WebhookTestApiResponse,
@@ -31,6 +33,10 @@ import {
   useQueryClient,
 } from '@tanstack/react-query';
 
+import {
+  fetchLabelsInWindows,
+  PrometheusLabelsResponse,
+} from './utils/prometheusLabelWindows';
 import { IS_LOCAL_MODE } from './config';
 import { getLocalDashboardTags } from './dashboard';
 type ServicesResponse = {
@@ -51,6 +57,7 @@ function loginHook(request: Request, options: any, response: Response) {
     '/',
     '/forgot',
     '/join-team',
+    '/join-company',
     '/login',
     '/register',
     '/reset-password',
@@ -293,6 +300,45 @@ const api = {
       },
     });
   },
+  useSetTeamMemberRole() {
+    const queryClient = useQueryClient();
+    return useMutation<
+      { role: UserRole },
+      HTTPError,
+      { userId: string; role: UserRole }
+    >({
+      mutationFn: ({ userId, role }) =>
+        hdxServer(`team/member/${userId}/role`, {
+          method: 'PATCH',
+          json: { role },
+        }).json(),
+      onSuccess: async () => {
+        await Promise.all(
+          ['team/members', 'me', 'team'].map(key =>
+            queryClient.invalidateQueries({ queryKey: [key] }),
+          ),
+        );
+      },
+    });
+  },
+  useSetTeamMemberRoles() {
+    const queryClient = useQueryClient();
+    return useMutation<
+      { role: UserRole; updated: number },
+      HTTPError,
+      { userIds: string[]; role: UserRole }
+    >({
+      mutationFn: body =>
+        hdxServer('team/members/role', { method: 'PATCH', json: body }).json(),
+      onSuccess: async () => {
+        await Promise.all(
+          ['team/members', 'me', 'team'].map(key =>
+            queryClient.invalidateQueries({ queryKey: [key] }),
+          ),
+        );
+      },
+    });
+  },
   useDeleteTeamMember() {
     return useMutation<
       { message: string },
@@ -350,6 +396,7 @@ const api = {
   useMe() {
     return useQuery<MeApiResponse | null>({
       queryKey: [`me`],
+      refetchInterval: IS_LOCAL_MODE ? false : 30_000,
       queryFn: () => {
         if (IS_LOCAL_MODE) {
           return null;
@@ -374,6 +421,64 @@ const api = {
     return useQuery<TeamMembersApiResponse>({
       queryKey: [`team/members`],
       queryFn: () => hdxServer(`team/members`).json<TeamMembersApiResponse>(),
+    });
+  },
+  useGoogleWorkspaceConfig() {
+    return useQuery({
+      queryKey: ['auth/google/config'],
+      queryFn: () =>
+        hdxServer('auth/google/config').json<{
+          configured: boolean;
+          domain: string;
+        }>(),
+      retry: false,
+    });
+  },
+  useTeamJoinLink() {
+    return useQuery({
+      queryKey: ['team/join-link'],
+      queryFn: () =>
+        hdxServer('team/join-link').json<{
+          configured: boolean;
+          domain: string;
+          active: boolean;
+        }>(),
+    });
+  },
+  useCreateTeamJoinLink() {
+    const client = useQueryClient();
+    return useMutation({
+      mutationFn: () =>
+        hdxServer('team/join-link', { method: 'POST' }).json<{ url: string }>(),
+      onSuccess: () =>
+        client.invalidateQueries({ queryKey: ['team/join-link'] }),
+    });
+  },
+  useRevokeTeamJoinLink() {
+    const client = useQueryClient();
+    return useMutation({
+      mutationFn: () =>
+        hdxServer('team/join-link', { method: 'DELETE' }).json<{
+          active: boolean;
+        }>(),
+      onSuccess: () =>
+        client.invalidateQueries({ queryKey: ['team/join-link'] }),
+    });
+  },
+  useUpdateDeveloperUI() {
+    const queryClient = useQueryClient();
+    return useMutation<DeveloperUI, HTTPError, DeveloperUI>({
+      mutationFn: settings =>
+        hdxServer('team/developer-ui', {
+          method: 'PATCH',
+          json: settings,
+        }).json<DeveloperUI>(),
+      onSuccess: async () => {
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['me'] }),
+          queryClient.invalidateQueries({ queryKey: ['team'] }),
+        ]);
+      },
     });
   },
   useSetTeamName() {
@@ -591,9 +696,14 @@ type PrometheusQueryRangeResponse = {
   };
   error?: string;
 };
-type PrometheusLabelsResponse = {
+type PrometheusInstantResponse = {
   status: 'success' | 'error';
-  data?: string[];
+  data?:
+    | {
+        resultType: 'vector';
+        result: { metric: PrometheusMetric; value: [number, string] }[];
+      }
+    | { resultType: 'scalar'; result: [number, string] };
   error?: string;
 };
 
@@ -635,6 +745,47 @@ const prometheusFetch = <T>(
   withPrometheusError(() => server.post(path, { searchParams }).json<T>());
 
 export const prometheusApi = {
+  // Normalize one-point vectors/scalars for the existing chart renderer.
+  queryInstant: async (params: {
+    query: string;
+    time: number;
+    connectionId: string;
+    database?: string;
+    table?: string;
+  }): Promise<PrometheusQueryRangeResponse> => {
+    const resp = await prometheusFetch<PrometheusInstantResponse>(
+      'v1/prometheus/query',
+      {
+        query: params.query,
+        time: String(params.time),
+        connectionId: params.connectionId,
+        ...(params.database ? { database: params.database } : {}),
+        ...(params.table ? { table: params.table } : {}),
+      },
+    );
+    if (resp.status !== 'success' || !resp.data) {
+      throw new Error(resp.error ?? 'PromQL query failed');
+    }
+    const { data } = resp;
+    if (data.resultType !== 'vector' && data.resultType !== 'scalar') {
+      throw new Error(
+        'PromQL number tiles require an instant vector or scalar.',
+      );
+    }
+    return {
+      status: 'success',
+      data: {
+        resultType: 'matrix',
+        result:
+          data.resultType === 'scalar'
+            ? [{ metric: {}, values: [data.result] }]
+            : data.result.map(series => ({
+                metric: series.metric,
+                values: [series.value],
+              })),
+      },
+    };
+  },
   queryRange: (params: {
     query: string;
     start: number;
@@ -677,13 +828,15 @@ export const prometheusApi = {
     end?: number;
     match?: string;
   }): Promise<PrometheusLabelsResponse> =>
-    withPrometheusError(() =>
-      server
-        .get(`v1/prometheus/label/${params.label}/values`, {
-          searchParams: labelLookupSearchParams(params),
-        })
-        .json<PrometheusLabelsResponse>()
-        .then(uniqueLabels),
+    fetchLabelsInWindows(params.start, params.end, (start, end) =>
+      withPrometheusError(() =>
+        server
+          .get(`v1/prometheus/label/${params.label}/values`, {
+            searchParams: labelLookupSearchParams({ ...params, start, end }),
+          })
+          .json<PrometheusLabelsResponse>()
+          .then(uniqueLabels),
+      ),
     ),
 };
 

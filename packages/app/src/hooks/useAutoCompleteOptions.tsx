@@ -1,5 +1,8 @@
 import { useEffect, useMemo } from 'react';
-import { JSDataType } from '@hyperdx/common-utils/dist/clickhouse';
+import {
+  convertCHDataTypeToJSType,
+  JSDataType,
+} from '@hyperdx/common-utils/dist/clickhouse';
 import {
   Field,
   parseKeyPath,
@@ -12,7 +15,7 @@ import {
   useFetchFacets,
 } from '@/components/DBSearchPageFilters/hooks';
 import { NOW } from '@/config';
-import { deduplicate2dArray } from '@/hooks/useMetadata';
+import { deduplicate2dArray, useColumns } from '@/hooks/useMetadata';
 import { useSource } from '@/source';
 import { mergePath, useDebounce } from '@/utils';
 
@@ -56,10 +59,15 @@ export function deriveMapColumnsFromFields(
 export type TokenInfo = {
   /** The full token at the cursor position */
   token: string;
+  /** Only the text before the caret, used to narrow suggestions while editing. */
+  prefix: string;
   /** Index of the token in the tokens array */
   index: number;
-  /** All tokens from splitting the input on whitespace */
+  /** Tokens separated by unquoted whitespace, grouping, or unary prefixes. */
   tokens: string[];
+  /** Original text range to replace without changing whitespace or grouping. */
+  start: number;
+  end: number;
 };
 
 const IDENT_RE = /[A-Za-z0-9_.]/;
@@ -88,7 +96,8 @@ function findMatchingQuote(value: string, startIdx: number): number {
     }
     i++;
   }
-  return -1;
+  // An unfinished quoted value can include spaces while the user types it.
+  return value.length;
 }
 
 export function tokenizeAtCursor(value: string, cursorPos: number): TokenInfo {
@@ -111,7 +120,8 @@ export function tokenizeAtCursor(value: string, cursorPos: number): TokenInfo {
       continue;
     }
 
-    if (ch === '\\' && inQuotes) {
+    if (ch === '\\') {
+      if (currentStart === -1) currentStart = i;
       current += ch;
       escaped = true;
       continue;
@@ -125,7 +135,7 @@ export function tokenizeAtCursor(value: string, cursorPos: number): TokenInfo {
         inQuotes = false;
         continue;
       }
-      // Only enter a quoted region if there's a matching close ahead.
+      // Keep an unfinished quoted value together, unless a new field follows.
       if (findMatchingQuote(value, i) !== -1) {
         if (currentStart === -1) currentStart = i;
         current += ch;
@@ -138,7 +148,10 @@ export function tokenizeAtCursor(value: string, cursorPos: number): TokenInfo {
       continue;
     }
 
-    if (!inQuotes && ch === ' ') {
+    if (
+      !inQuotes &&
+      (/\s|[()]/.test(ch) || (current === '' && (ch === '-' || ch === '+')))
+    ) {
       // Boundary: flush current token (even if empty, to mirror prior `split(' ')`
       // semantics where consecutive spaces produce empty tokens).
       tokens.push(current);
@@ -156,7 +169,7 @@ export function tokenizeAtCursor(value: string, cursorPos: number): TokenInfo {
   starts.push(currentStart === -1 ? value.length : currentStart);
 
   // Locate token containing the cursor. The cursor sits *between* characters,
-  // so a token covers [start, start+len]; we pick the last token whose range
+  // so a token covers [start, start+len]; we pick the first token whose range
   // contains cursorPos.
   let idx = tokens.length - 1;
   for (let i = 0; i < tokens.length; i++) {
@@ -168,7 +181,16 @@ export function tokenizeAtCursor(value: string, cursorPos: number): TokenInfo {
     }
   }
 
-  return { token: tokens[idx] ?? '', index: idx, tokens };
+  const token = tokens[idx] ?? '';
+  const start = starts[idx] ?? value.length;
+  return {
+    token,
+    prefix: token.slice(0, Math.max(0, cursorPos - start)),
+    index: idx,
+    tokens,
+    start,
+    end: start + token.length,
+  };
 }
 
 export interface ILanguageFormatter {
@@ -185,17 +207,18 @@ export function useAutoCompleteOptions(
     additionalSuggestions,
     sourceId,
     dateRange,
-    inputRef,
+    cursorPosition,
+    enabled = true,
   }: {
     tableConnection?: TableConnection | TableConnection[];
     additionalSuggestions?: string[];
     sourceId?: string;
     dateRange?: [Date, Date];
-    inputRef?: React.RefObject<HTMLTextAreaElement | null>;
+    cursorPosition?: number;
+    enabled?: boolean;
   },
 ) {
   const { data: source } = useSource({ id: sourceId });
-  const value = useDebounce(_value, 300);
 
   const effectiveDateRange: [Date, Date] = useMemo(
     () => dateRange ?? [new Date(NOW - 24 * 60 * 60 * 1000), new Date(NOW)],
@@ -206,6 +229,20 @@ export function useAutoCompleteOptions(
       ? _tableConnection[0]
       : _tableConnection
     : undefined;
+
+  const resolvedTableConnection = resolveTableConnection(
+    source,
+    tableConnection,
+  );
+  const { data: schemaColumns } = useColumns(resolvedTableConnection, {
+    enabled:
+      enabled &&
+      Boolean(
+        resolvedTableConnection.connectionId &&
+          resolvedTableConnection.databaseName &&
+          resolvedTableConnection.tableName,
+      ),
+  });
 
   // Build chart config and keys for fetching values from rollup tables
   const chartConfig = useMemo<BuilderChartConfigWithDateRange>(
@@ -221,6 +258,7 @@ export function useAutoCompleteOptions(
   const {
     data: fetchFacetsData,
     isLoading: isFacetsLoading,
+    areExtraFacetsLoading,
     loadMoreFacetsForKey,
   } = useFetchFacets({
     chartConfig,
@@ -228,9 +266,26 @@ export function useAutoCompleteOptions(
     tableConnection,
     dateRange: effectiveDateRange,
     mode: 'all',
+    enabled,
     disableValues: true,
   });
-  const fields = fetchFacetsData.keys;
+  // Schema columns are cheap cached metadata. Do not wait for Map/JSON key
+  // discovery to finish before offering ordinary field names.
+  const fields = useMemo(() => {
+    const byPath = new Map<string, Field>();
+    for (const column of schemaColumns ?? []) {
+      const field: Field = {
+        path: [column.name],
+        type: column.type,
+        jsType: convertCHDataTypeToJSType(column.type),
+      };
+      byPath.set(JSON.stringify(field.path), field);
+    }
+    for (const field of fetchFacetsData.keys ?? []) {
+      byPath.set(JSON.stringify(field.path), field);
+    }
+    return [...byPath.values()];
+  }, [schemaColumns, fetchFacetsData.keys]);
 
   const { fieldCompleteOptions, fieldCompleteMap } = useMemo(() => {
     const _columns = (fields ?? []).filter(c => c.jsType !== null);
@@ -258,22 +313,20 @@ export function useAutoCompleteOptions(
 
   // Tokenize input at cursor position
   const tokenInfo = useMemo(() => {
-    // eslint-disable-next-line react-hooks/refs
-    const cursorPos = inputRef?.current?.selectionStart ?? value.length;
-    // eslint-disable-next-line react-hooks/refs
-    return tokenizeAtCursor(value, cursorPos);
-  }, [value, inputRef]);
+    return tokenizeAtCursor(_value, cursorPosition ?? _value.length);
+  }, [_value, cursorPosition]);
 
   // Extract the field name portion of the token (strip colon and value)
   const fieldNameAtCursor = useMemo(() => {
-    const colonIdx = tokenInfo.token.indexOf(':');
-    return colonIdx >= 0 ? tokenInfo.token.slice(0, colonIdx) : tokenInfo.token;
-  }, [tokenInfo.token]);
+    const colonIdx = tokenInfo.prefix.indexOf(':');
+    return colonIdx >= 0 ? tokenInfo.prefix.slice(0, colonIdx) : '';
+  }, [tokenInfo.prefix]);
+  const debouncedFieldName = useDebounce(fieldNameAtCursor, 300);
 
   // Derive the active search field from the token at cursor
   const searchField = useMemo(
-    () => fieldCompleteMap.get(fieldNameAtCursor) ?? null,
-    [fieldCompleteMap, fieldNameAtCursor],
+    () => fieldCompleteMap.get(debouncedFieldName) ?? null,
+    [fieldCompleteMap, debouncedFieldName],
   );
 
   // Map columns from the field list, so a path like `['LogAttributes', '1']`
@@ -285,10 +338,10 @@ export function useAutoCompleteOptions(
   );
 
   useEffect(() => {
-    if (searchField && !searchField.type.startsWith('Map')) {
+    if (enabled && searchField && searchField.jsType !== JSDataType.Map) {
       loadMoreFacetsForKey(mergePath(searchField.path, [], mapColumns));
     }
-  }, [searchField, loadMoreFacetsForKey, mapColumns]);
+  }, [enabled, searchField, loadMoreFacetsForKey, mapColumns]);
 
   // Build key-value pair suggestions
   const keyValCompleteOptions = useMemo<
@@ -321,5 +374,9 @@ export function useAutoCompleteOptions(
     return deduplicate2dArray([fieldCompleteOptions, keyValCompleteOptions]);
   }, [fieldCompleteOptions, keyValCompleteOptions]);
 
-  return { options, isLoadingValues: isFacetsLoading, tokenInfo };
+  return {
+    options,
+    isLoadingValues: isFacetsLoading || areExtraFacetsLoading,
+    tokenInfo,
+  };
 }

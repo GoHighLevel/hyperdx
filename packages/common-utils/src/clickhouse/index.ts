@@ -25,6 +25,8 @@ import {
 import { isBuilderChartConfig } from '@/guards';
 import { ChartConfigWithOptDateRange, QuerySettings } from '@/types';
 
+import { disableInlineQueryCache } from './queryCacheCompatibility';
+
 // export @clickhouse/client-common types
 export type {
   BaseResultSet,
@@ -424,6 +426,10 @@ export type ClickhouseClientOptions = {
   username?: string;
   password?: string;
   queryTimeout?: number;
+  /** Own in-flight metadata reads when the client can be closed on cancellation. */
+  isolateMetadataRequests?: boolean;
+  /** Cancellation shared by all reads owned by one request, including metadata. */
+  abortSignal?: AbortSignal;
   /** Application name, used as the client's HTTP user-agent header */
   application?: string;
   /** Defines how long the client will wait for a response from the ClickHouse server before aborting the request, in milliseconds */
@@ -433,6 +439,9 @@ export type ClickhouseClientOptions = {
 };
 
 export abstract class BaseClickhouseClient {
+  readonly isolateMetadataRequests: boolean;
+  private closed = false;
+  readonly abortSignal?: AbortSignal;
   protected readonly host?: string;
   protected readonly username?: string;
   protected readonly password?: string;
@@ -453,6 +462,8 @@ export abstract class BaseClickhouseClient {
     username,
     password,
     queryTimeout,
+    isolateMetadataRequests = false,
+    abortSignal,
     application,
     requestTimeout,
     customLogger,
@@ -461,6 +472,8 @@ export abstract class BaseClickhouseClient {
     this.username = username;
     this.password = password;
     this.queryTimeout = queryTimeout;
+    this.isolateMetadataRequests = isolateMetadataRequests;
+    this.abortSignal = abortSignal;
     this.maxRowReadOnly = false;
     this.application = application;
     this.customLogger = customLogger;
@@ -479,6 +492,9 @@ export abstract class BaseClickhouseClient {
   }
 
   protected getClient(): WebClickHouseClient | NodeClickHouseClient {
+    if (this.closed) {
+      throw new Error('ClickHouse client is closed');
+    }
     if (!this.client) {
       throw new Error(
         'ClickHouse client not initialized. Child classes must initialize the client.',
@@ -488,6 +504,7 @@ export abstract class BaseClickhouseClient {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
     await this.client?.close();
   }
 
@@ -594,13 +611,64 @@ export abstract class BaseClickhouseClient {
   async query<Format extends DataFormat>(
     props: QueryInputs<Format>,
   ): Promise<BaseResultSet<ReadableStream, Format>> {
+    if (this.abortSignal) {
+      props = {
+        ...props,
+        abort_signal: props.abort_signal
+          ? AbortSignal.any([this.abortSignal, props.abort_signal])
+          : this.abortSignal,
+      };
+    }
     let attempts = 0;
-    // retry query if fails
-    while (attempts < 2) {
+    let retriedWithoutCache = false;
+    let request = props;
+    const partialResults = Object.entries(props.clickhouse_settings ?? {}).some(
+      ([name, value]) =>
+        /^(read|group_by|sort|result|timeout|set|join|transfer|distinct)_overflow_mode(_leaf)?$/.test(
+          name,
+        ) &&
+        (value === 'break' || value === 'any'),
+    );
+    if (partialResults) {
+      const query = disableInlineQueryCache(props.query);
+      if (query != null) {
+        request = {
+          ...props,
+          query,
+          clickhouse_settings: {
+            ...props.clickhouse_settings,
+            use_query_cache: 0,
+          },
+        };
+      }
+    }
+    // The READONLY and cache-compatibility recoveries are each allowed once.
+    while (attempts < 3) {
+      request.abort_signal?.throwIfAborted();
       try {
-        const res = await this.__query(props);
+        const res = await this.__query(request);
         return res;
       } catch (error: any) {
+        request.abort_signal?.throwIfAborted();
+        if (
+          !retriedWithoutCache &&
+          error?.type === 'QUERY_CACHE_USED_WITH_NON_THROW_OVERFLOW_MODE'
+        ) {
+          const query = disableInlineQueryCache(request.query);
+          if (query != null) {
+            retriedWithoutCache = true;
+            request = {
+              ...request,
+              query,
+              clickhouse_settings: {
+                ...request.clickhouse_settings,
+                use_query_cache: 0,
+              },
+            };
+            attempts++;
+            continue;
+          }
+        }
         if (
           !this.maxRowReadOnly &&
           error.type === 'READONLY' &&

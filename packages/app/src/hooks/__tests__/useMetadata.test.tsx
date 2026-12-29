@@ -305,6 +305,11 @@ describe('useMultipleAllFields', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    jest
+      .mocked(useSources)
+      .mockReturnValue({ data: [], isLoading: false } as unknown as ReturnType<
+        typeof useSources
+      >);
     mockMetadata = new Metadata({} as ClickhouseClient, {} as MetadataCache);
     jest.spyOn(metadataModule, 'getMetadata').mockReturnValue(mockMetadata);
     jest.spyOn(api, 'useMe').mockReturnValue({
@@ -356,7 +361,7 @@ describe('useMultipleAllFields', () => {
     ]);
   });
 
-  it('should return empty array when all connections fail', async () => {
+  it('surfaces an error when all connections fail', async () => {
     jest
       .spyOn(mockMetadata, 'getAllFields')
       .mockRejectedValueOnce(new Error('fail 1'))
@@ -366,9 +371,9 @@ describe('useMultipleAllFields', () => {
       wrapper,
     });
 
-    await waitFor(() => expect(result.current.isSuccess).toBe(true));
-
-    expect(result.current.data).toEqual([]);
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(result.current.error?.message).toBe('fail 1');
+    expect(result.current.data).toBeUndefined();
   });
 
   it('should log a warning for each failed connection', async () => {
@@ -391,6 +396,146 @@ describe('useMultipleAllFields', () => {
     );
 
     warnSpy.mockRestore();
+  });
+
+  it('forwards explicit source settings and refetches when they change', async () => {
+    const getAllFields = jest
+      .spyOn(mockMetadata, 'getAllFields')
+      .mockResolvedValue(fieldsA);
+    const { result, rerender } = renderHook(
+      ({ memory }) =>
+        useMultipleAllFields([tcA], {
+          querySettings: [{ setting: 'max_memory_usage', value: memory }],
+        }),
+      {
+        wrapper,
+        initialProps: { memory: '8589934592' },
+      },
+    );
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(getAllFields).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        querySettings: [{ setting: 'max_memory_usage', value: '8589934592' }],
+      }),
+    );
+    rerender({ memory: '4294967296' });
+    await waitFor(() => expect(getAllFields).toHaveBeenCalledTimes(2));
+    expect(getAllFields).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        querySettings: [{ setting: 'max_memory_usage', value: '4294967296' }],
+      }),
+    );
+  });
+
+  it('resolves source settings only when matching table sources agree', async () => {
+    const getAllFields = jest
+      .spyOn(mockMetadata, 'getAllFields')
+      .mockResolvedValue(fieldsA);
+    const from = { databaseName: tcA.databaseName, tableName: tcA.tableName };
+    jest.mocked(useSources).mockReturnValue({
+      data: [
+        {
+          id: 'source1',
+          connection: tcA.connectionId,
+          from,
+          querySettings: [{ setting: 'max_memory_usage', value: '8589934592' }],
+        },
+      ],
+      isLoading: false,
+    } as ReturnType<typeof useSources>);
+    const { result, rerender } = renderHook(() => useMultipleAllFields([tcA]), {
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(getAllFields).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        querySettings: [{ setting: 'max_memory_usage', value: '8589934592' }],
+      }),
+    );
+    jest.mocked(useSources).mockReturnValue({
+      data: [
+        {
+          id: 'source1',
+          connection: tcA.connectionId,
+          from,
+          querySettings: [{ setting: 'max_memory_usage', value: '8589934592' }],
+        },
+        {
+          id: 'source2',
+          connection: tcA.connectionId,
+          from,
+          querySettings: [{ setting: 'max_memory_usage', value: '4294967296' }],
+        },
+      ],
+      isLoading: false,
+    } as ReturnType<typeof useSources>);
+    rerender();
+    await waitFor(() => expect(getAllFields).toHaveBeenCalledTimes(2));
+    expect(getAllFields).toHaveBeenLastCalledWith(
+      expect.objectContaining({ querySettings: undefined }),
+    );
+  });
+
+  it('does not show cached suggestions from a different table while it loads', async () => {
+    const getAllFields = jest
+      .spyOn(mockMetadata, 'getAllFields')
+      .mockResolvedValueOnce(fieldsA)
+      .mockReturnValue(new Promise<Field[]>(() => {}));
+    const { result, rerender } = renderHook(
+      ({ table }) => useMultipleAllFields([table]),
+      { wrapper, initialProps: { table: tcA } },
+    );
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    rerender({ table: tcB });
+    await waitFor(() => expect(getAllFields).toHaveBeenCalledTimes(2));
+    expect(result.current.data).toBeUndefined();
+  });
+
+  it('keeps shared field discovery alive when another consumer unmounts', async () => {
+    let resolveFields!: (fields: Field[]) => void;
+    let rejectFields!: (error: Error) => void;
+    const pending = new Promise<Field[]>((resolve, reject) => {
+      resolveFields = resolve;
+      rejectFields = reject;
+    });
+    let first = true;
+    jest.spyOn(mockMetadata, 'getAllFields').mockImplementation(args => {
+      if (args.tableName === tcB.tableName) return Promise.resolve(fieldsB);
+      if (first) {
+        first = false;
+        const signal = (args as { signal?: AbortSignal }).signal;
+        signal?.addEventListener(
+          'abort',
+          () => rejectFields(new Error('scan cancelled')),
+          { once: true },
+        );
+      }
+      return pending;
+    });
+    const one = renderHook(() => useMultipleAllFields([tcA]), { wrapper });
+    const two = renderHook(() => useMultipleAllFields([tcA, tcB]), { wrapper });
+    await waitFor(() => expect(first).toBe(false));
+    one.unmount();
+    resolveFields(fieldsA);
+    await waitFor(() => expect(two.result.current.isSuccess).toBe(true));
+    expect(two.result.current.data?.map(field => field.path[0])).toContain(
+      'col_a',
+    );
+  });
+
+  it('retains cached fields when a refresh fails and exposes the error', async () => {
+    const getAllFields = jest
+      .spyOn(mockMetadata, 'getAllFields')
+      .mockResolvedValueOnce(fieldsA)
+      .mockRejectedValue(new Error('memory limit exceeded'));
+    const { result } = renderHook(() => useMultipleAllFields([tcA]), {
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    await result.current.refetch();
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(result.current.data).toEqual(fieldsA);
+    expect(getAllFields).toHaveBeenCalledTimes(2);
   });
 
   it('should skip deduplication for a single connection', async () => {

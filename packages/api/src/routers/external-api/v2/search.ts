@@ -365,6 +365,11 @@ router.post(
   '/',
   validateRequest({ body: searchRequestSchema }),
   async (req, res) => {
+    const disconnectController = new AbortController();
+    const onClose = () => {
+      if (!res.writableFinished) disconnectController.abort();
+    };
+    res.once('close', onClose);
     try {
       const { teamId } = getNonNullUserWithTeam(req);
       const {
@@ -402,6 +407,7 @@ router.post(
           endDate,
           maxResults,
           offset,
+          abortSignal: disconnectController.signal,
         }),
       );
 
@@ -414,6 +420,7 @@ router.post(
 
       return res.json({ data: result.data, rows: result.data.length });
     } catch (err) {
+      if (disconnectController.signal.aborted) return;
       if (err instanceof ClickHouseQueryError) {
         const chType = ((err.cause as Record<string, unknown> | undefined)
           ?.type ?? 'UNKNOWN') as string;
@@ -444,6 +451,8 @@ router.post(
       }
       const msg = err instanceof Error ? err.message : 'Request failed';
       return res.status(statusCode).json({ message: msg });
+    } finally {
+      res.off('close', onClose);
     }
   },
 );
