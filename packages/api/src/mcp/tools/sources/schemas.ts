@@ -131,6 +131,16 @@ export const mcpSaveSourceSchema = z.object({
     .describe(
       'Log sources only. Map column whose values are guaranteed to also appear verbatim in implicitColumnExpression. Enables a token prefilter for exact Map equality when a covering splitByNonAlpha text index is available. Leave unset for OTel attributes, which are not guaranteed to appear in Body.',
     ),
+  kvItemsColumn: z
+    .string()
+    .optional()
+    .describe(
+      "Log sources only. Items column (concat(key, '=', value) per entry of kvItemsMapColumn) that carries a text(tokenizer=array) index on the underlying tables. Use when the source is a view, which exposes no indexes. Exact Map equality then emits has(items, 'k=v') AND map['k'] = 'v'. Set together with kvItemsMapColumn.",
+    ),
+  kvItemsMapColumn: z
+    .string()
+    .optional()
+    .describe('Log sources only. Map column that kvItemsColumn is built from.'),
   severityTextExpression: z.string().optional(),
 
   // ── Trace (required for trace kind) ──

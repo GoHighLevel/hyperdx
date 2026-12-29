@@ -30,6 +30,7 @@ import { replaceMacros } from '@/macros';
 import {
   buildTextIndexInfoLookup,
   CustomSchemaSQLSerializerV2,
+  KvItemsOverride,
   SearchQueryBuilder,
   TextIndexInfoLookup,
 } from '@/queryParser';
@@ -498,6 +499,17 @@ export const rewriteSqlFilterWithKvItems = (
             ),
           )
           .join(' OR ')})`;
+      }
+
+      if (info.keepMapPredicate) {
+        // Only plain identifiers: the map column is re-emitted unquoted so the
+        // re-parse below sees the same subscript shape the user wrote.
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(mapColumn)) return;
+        const mapExpr =
+          op === '='
+            ? SqlString.format(`${mapColumn}[?] = ?`, [mapKey, values[0]])
+            : SqlString.format(`${mapColumn}[?] IN (?)`, [mapKey, values]);
+        replacement = `(${replacement} AND ${mapExpr})`;
       }
 
       // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- astify returns union type, we expect Select
@@ -1230,6 +1242,7 @@ async function renderWhereExpressionStr({
   useTextIndexForImplicitColumn,
   connectionId,
   with: withClauses,
+  kvItemsOverride,
 }: {
   condition: SearchCondition;
   language: SearchConditionLanguage;
@@ -1240,6 +1253,7 @@ async function renderWhereExpressionStr({
   useTextIndexForImplicitColumn?: BuilderChartConfigWithDateRange['useTextIndexForImplicitColumn'];
   connectionId: string;
   with?: BuilderChartConfigWithDateRange['with'];
+  kvItemsOverride?: KvItemsOverride;
 }): Promise<string> {
   let _condition = condition;
   if (language === 'lucene') {
@@ -1251,6 +1265,7 @@ async function renderWhereExpressionStr({
       bodyExpression,
       useTextIndexForImplicitColumn,
       connectionId: connectionId,
+      kvItemsOverride,
     });
     const builder = new SearchQueryBuilder(condition, serializer);
     _condition = await builder.build();
@@ -1324,6 +1339,13 @@ async function renderWhere(
       chartConfig.select.some(
         select => (select.aggConditionLanguage ?? 'sql') === 'sql',
       ));
+  const kvItemsOverride: KvItemsOverride | undefined =
+    chartConfig.kvItemsColumn && chartConfig.kvItemsMapColumn
+      ? {
+          columnName: chartConfig.kvItemsColumn,
+          mapColumn: chartConfig.kvItemsMapColumn,
+        }
+      : undefined;
   const textIndexInfoLookup: TextIndexInfoLookup =
     hasSqlPredicate &&
     chartConfig.from.databaseName &&
@@ -1334,6 +1356,7 @@ async function renderWhere(
           databaseName: chartConfig.from.databaseName,
           tableName: chartConfig.from.tableName,
           connectionId: chartConfig.connection,
+          kvItemsOverride,
         })
       : new Map();
 
@@ -1398,6 +1421,7 @@ async function renderWhere(
         metadata,
         connectionId: chartConfig.connection,
         with: chartConfig.with,
+        kvItemsOverride,
       }),
       '(',
       ')',
@@ -1434,6 +1458,7 @@ async function renderWhere(
               metadata,
               connectionId: chartConfig.connection,
               with: chartConfig.with,
+              kvItemsOverride,
             });
           }
           return null;
@@ -1467,6 +1492,7 @@ async function renderWhere(
             metadata,
             connectionId: chartConfig.connection,
             with: chartConfig.with,
+            kvItemsOverride,
           }),
           '(',
           ')',

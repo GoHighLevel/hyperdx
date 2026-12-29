@@ -167,6 +167,8 @@ export const LogSource = Source.discriminator<ILogSource>(
     spanIdExpression: String,
     implicitColumnExpression: String,
     textPrefilterMapColumn: String,
+    kvItemsColumn: String,
+    kvItemsMapColumn: String,
     knownColumnsListExpression: String,
     useTextIndexForImplicitColumn: {
       type: String,

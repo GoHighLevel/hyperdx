@@ -584,6 +584,10 @@ export async function runConfigTile(
         source.kind === SourceKind.Log
           ? source.textPrefilterMapColumn
           : undefined,
+      kvItemsColumn:
+        source.kind === SourceKind.Log ? source.kvItemsColumn : undefined,
+      kvItemsMapColumn:
+        source.kind === SourceKind.Log ? source.kvItemsMapColumn : undefined,
       useTextIndexForImplicitColumn,
       dateRange: [startDate, endDate] as [Date, Date],
       variables: options?.variables,

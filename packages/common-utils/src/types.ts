@@ -1634,6 +1634,11 @@ export const _ChartConfigSchema = SharedChartSettingsSchema.extend({
   useTextIndexForImplicitColumn: UseTextIndexSchema.optional(),
   // Opt in only when this Map's values also occur verbatim in the implicit column.
   textPrefilterMapColumn: z.string().optional(),
+  // Items column (concat(key, '=', value) per Map entry) carrying a
+  // text(tokenizer=array) index on the tables behind a view. Views expose no
+  // indexes, so metadata cannot discover it; the source names it instead.
+  kvItemsColumn: z.string().optional(),
+  kvItemsMapColumn: z.string().optional(),
   sampleWeightExpression: z.string().optional(),
   markdown: z.string().optional(),
   filtersLogicalOperator: z.enum(['AND', 'OR']).optional(),
@@ -2476,6 +2481,11 @@ export const LogSourceSchema = BaseSourceSchema.extend({
   useTextIndexForImplicitColumn: UseTextIndexSchema.optional(),
   // Opt in only when this Map's values also occur verbatim in the implicit column.
   textPrefilterMapColumn: z.string().optional(),
+  // Items column (concat(key, '=', value) per Map entry) carrying a
+  // text(tokenizer=array) index on the tables behind a view. Views expose no
+  // indexes, so metadata cannot discover it; the source names it instead.
+  kvItemsColumn: z.string().optional(),
+  kvItemsMapColumn: z.string().optional(),
 });
 
 // Trace source form schema
